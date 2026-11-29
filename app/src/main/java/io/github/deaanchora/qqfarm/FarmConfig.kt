@@ -1,0 +1,196 @@
+package io.github.deaanchora.qqfarm
+
+import android.content.SharedPreferences
+import org.json.JSONObject
+
+/**
+ * 模块配置。既用于 MainActivity（写入 MODE_PRIVATE/WORLD_READABLE 的 SharedPreferences），
+ * 也用于 QQ :mini 进程（通过 XSharedPreferences 读取 + 游戏内悬浮面板覆盖）。
+ */
+data class FarmConfig(
+    // 总控
+    var enabled: Boolean = true,
+    var intervalMin: Int = 10,
+    var smartSchedule: Boolean = true,
+    var notifyOnHarvest: Boolean = true,
+    var jitterPct: Int = 20,
+    // 农场
+    var harvest: Boolean = true,
+    var removeDead: Boolean = true,
+    var care: Boolean = true,
+    var plant: Boolean = true,
+    var sell: Boolean = false,
+    var farmDailyTask: Boolean = true,
+    var plantStrategy: String = "bag",
+    var seedId: Long = 0L,
+    // 牧场
+    var ranchEnabled: Boolean = true,
+    var ranchHarvest: Boolean = true,
+    var ranchPlace: Boolean = true,
+    var ranchFeed: Boolean = true,
+    var ranchCleanStroke: Boolean = true,
+    var ranchDailyTask: Boolean = true,
+    // 福利
+    var mallDailyFree: Boolean = true,
+    var dailyShare: Boolean = true,
+    var mysteryShop: Boolean = true,
+    // 风控
+    var delayMin: Int = 800,
+    var delayMax: Int = 1800,
+    var errorThreshold: Int = 5,
+    var maxStrokes: Int = 8,
+    var addFeedCount: Int = 10
+) {
+
+    /** 推送给 JS 引擎的 JSON（字段形状与 qqfarm_bot.js 的 DEFAULT_CFG 一致）。 */
+    fun toJsJson(): String {
+        val root = JSONObject()
+        root.put("enabled", enabled)
+        root.put("intervalMin", intervalMin)
+        root.put("smartSchedule", smartSchedule)
+        root.put("notifyOnHarvest", notifyOnHarvest)
+        root.put("jitterPct", jitterPct)
+
+        val farm = JSONObject()
+        farm.put("harvest", harvest)
+        farm.put("removeDead", removeDead)
+        farm.put("care", care)
+        farm.put("plant", plant)
+        farm.put("sell", sell)
+        farm.put("dailyTask", farmDailyTask)
+        root.put("farm", farm)
+
+        val ranch = JSONObject()
+        ranch.put("enabled", ranchEnabled)
+        ranch.put("harvest", ranchHarvest)
+        ranch.put("place", ranchPlace)
+        ranch.put("feed", ranchFeed)
+        ranch.put("cleanStroke", ranchCleanStroke)
+        ranch.put("dailyTask", ranchDailyTask)
+        root.put("ranch", ranch)
+
+        val welfare = JSONObject()
+        welfare.put("mallDailyFree", mallDailyFree)
+        welfare.put("dailyShare", dailyShare)
+        welfare.put("mysteryShop", mysteryShop)
+        root.put("welfare", welfare)
+
+        root.put("plantStrategy", plantStrategy)
+        root.put("seedId", seedId)
+        root.put("delayMin", delayMin)
+        root.put("delayMax", delayMax)
+        root.put("errorThreshold", errorThreshold)
+        root.put("maxStrokes", maxStrokes)
+        root.put("addFeedCount", addFeedCount)
+        return root.toString()
+    }
+
+    fun toUiJson(): String {
+        val o = JSONObject(toJsJson()) // Includes scheduling and notification settings.
+        o.put("farmHarvest", harvest)
+        o.put("farmCare", care)
+        o.put("farmTask", farmDailyTask)
+        o.put("ranchAll", ranchHarvest || ranchPlace || ranchFeed || ranchCleanStroke)
+        o.put("welfareAll", mallDailyFree || dailyShare || mysteryShop)
+        o.put("ranchTask", ranchDailyTask)
+        return o.toString()
+    }
+
+    fun writeTo(edit: SharedPreferences.Editor) {
+        edit.putBoolean(K.ENABLED, enabled)
+        edit.putInt(K.INTERVAL, intervalMin)
+        edit.putBoolean(K.SMART_SCHEDULE, smartSchedule)
+        edit.putBoolean(K.NOTIFY_ON_HARVEST, notifyOnHarvest)
+        edit.putInt(K.JITTER, jitterPct)
+        edit.putBoolean(K.HARVEST, harvest)
+        edit.putBoolean(K.REMOVE_DEAD, removeDead)
+        edit.putBoolean(K.CARE, care)
+        edit.putBoolean(K.PLANT, plant)
+        edit.putBoolean(K.SELL, sell)
+        edit.putBoolean(K.FARM_TASK, farmDailyTask)
+        edit.putString(K.STRATEGY, plantStrategy)
+        edit.putLong(K.SEED_ID, seedId)
+        edit.putBoolean(K.RANCH_ENABLED, ranchEnabled)
+        edit.putBoolean(K.RANCH_HARVEST, ranchHarvest)
+        edit.putBoolean(K.RANCH_PLACE, ranchPlace)
+        edit.putBoolean(K.RANCH_FEED, ranchFeed)
+        edit.putBoolean(K.RANCH_CLEAN, ranchCleanStroke)
+        edit.putBoolean(K.RANCH_TASK, ranchDailyTask)
+        edit.putBoolean(K.MALL_DAILY_FREE, mallDailyFree)
+        edit.putBoolean(K.DAILY_SHARE, dailyShare)
+        edit.putBoolean(K.MYSTERY_SHOP, mysteryShop)
+        edit.putInt(K.DELAY_MIN, delayMin)
+        edit.putInt(K.DELAY_MAX, delayMax)
+        edit.putInt(K.ERROR_THRESHOLD, errorThreshold)
+        edit.putInt(K.MAX_STROKES, maxStrokes)
+        edit.putInt(K.ADD_FEED, addFeedCount)
+        edit.apply()
+    }
+
+    object K {
+        const val ENABLED = "enabled"
+        const val INTERVAL = "interval_min"
+        const val SMART_SCHEDULE = "smart_schedule"
+        const val NOTIFY_ON_HARVEST = "notify_on_harvest"
+        const val JITTER = "jitter_pct"
+        const val HARVEST = "farm_harvest"
+        const val REMOVE_DEAD = "farm_remove_dead"
+        const val CARE = "farm_care"
+        const val PLANT = "farm_plant"
+        const val SELL = "farm_sell"
+        const val FARM_TASK = "farm_daily_task"
+        const val STRATEGY = "plant_strategy"
+        const val SEED_ID = "seed_id"
+        const val RANCH_ENABLED = "ranch_enabled"
+        const val RANCH_HARVEST = "ranch_harvest"
+        const val RANCH_PLACE = "ranch_place"
+        const val RANCH_FEED = "ranch_feed"
+        const val RANCH_CLEAN = "ranch_clean_stroke"
+        const val RANCH_TASK = "ranch_daily_task"
+        const val MALL_DAILY_FREE = "welfare_mall_daily_free"
+        const val DAILY_SHARE = "welfare_daily_share"
+        const val MYSTERY_SHOP = "welfare_mystery_shop"
+        const val DELAY_MIN = "delay_min"
+        const val DELAY_MAX = "delay_max"
+        const val ERROR_THRESHOLD = "error_threshold"
+        const val MAX_STROKES = "max_strokes"
+        const val ADD_FEED = "add_feed_count"
+    }
+
+    companion object {
+        fun fromPrefs(p: SharedPreferences): FarmConfig {
+            val d = FarmConfig()
+            return FarmConfig(
+                enabled = p.getBoolean(K.ENABLED, d.enabled),
+                smartSchedule = p.getBoolean(K.SMART_SCHEDULE, d.smartSchedule),
+                notifyOnHarvest = p.getBoolean(K.NOTIFY_ON_HARVEST, d.notifyOnHarvest),
+                intervalMin = p.getInt(K.INTERVAL, d.intervalMin).coerceIn(3, 60),
+                jitterPct = p.getInt(K.JITTER, d.jitterPct).coerceIn(0, 50),
+                harvest = p.getBoolean(K.HARVEST, d.harvest),
+                removeDead = p.getBoolean(K.REMOVE_DEAD, d.removeDead),
+                care = p.getBoolean(K.CARE, d.care),
+                plant = p.getBoolean(K.PLANT, d.plant),
+                sell = p.getBoolean(K.SELL, d.sell),
+                farmDailyTask = p.getBoolean(K.FARM_TASK, d.farmDailyTask),
+                plantStrategy = p.getString(K.STRATEGY, d.plantStrategy) ?: "bag",
+                seedId = p.getLong(K.SEED_ID, d.seedId),
+                ranchEnabled = p.getBoolean(K.RANCH_ENABLED, d.ranchEnabled),
+                ranchHarvest = p.getBoolean(K.RANCH_HARVEST, d.ranchHarvest),
+                ranchPlace = p.getBoolean(K.RANCH_PLACE, d.ranchPlace),
+                ranchFeed = p.getBoolean(K.RANCH_FEED, d.ranchFeed),
+                ranchCleanStroke = p.getBoolean(K.RANCH_CLEAN, d.ranchCleanStroke),
+                ranchDailyTask = p.getBoolean(K.RANCH_TASK, d.ranchDailyTask),
+                mallDailyFree = p.getBoolean(K.MALL_DAILY_FREE, d.mallDailyFree),
+                dailyShare = p.getBoolean(K.DAILY_SHARE, d.dailyShare),
+                mysteryShop = p.getBoolean(K.MYSTERY_SHOP, d.mysteryShop),
+                delayMin = p.getInt(K.DELAY_MIN, d.delayMin).coerceIn(0, 20000),
+                delayMax = p.getInt(K.DELAY_MAX, d.delayMax).coerceIn(0, 20000),
+                errorThreshold = p.getInt(K.ERROR_THRESHOLD, d.errorThreshold).coerceIn(1, 50),
+                maxStrokes = p.getInt(K.MAX_STROKES, d.maxStrokes).coerceIn(0, 30),
+                addFeedCount = p.getInt(K.ADD_FEED, d.addFeedCount).coerceIn(1, 99)
+            ).let {
+                if (it.delayMax < it.delayMin) it.copy(delayMax = it.delayMin) else it
+            }
+        }
+    }
+}

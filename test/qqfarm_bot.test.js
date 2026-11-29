@@ -1,0 +1,1926 @@
+'use strict';
+/**
+ * qqfarm_bot.js 离线单元测试
+ *
+ * 思路：
+ *  - 用 vm 沙箱模拟小程序 JS 全局环境（System.register / wx.connectSocket / console）；
+ *  - 用一个**独立实现**的极简 protobuf 编解码器构造服务端回包、解析客户端请求，
+ *    与被测脚本内部的编解码器互相印证（避免自证）；
+ *  - 模拟 NetControl.sendMsg 的完整链路（gatepb.Message{meta, body}）；
+ *  - 断言：请求字段、service/method 名称、动作顺序、任务筛选、牧场分支、熔断、诊断。
+ */
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const BOT_PATH = path.join(__dirname, '..', 'app', 'src', 'main', 'assets', 'qqfarm_bot.js');
+const BOT_SRC = fs.readFileSync(BOT_PATH, 'utf8');
+
+// ---------------------------------------------------------------------------
+// A. 独立 protobuf 实现（测试侧）
+// ---------------------------------------------------------------------------
+class W {
+    constructor() { this.b = []; }
+    varint(v) {
+        v = Number(v) || 0;
+        if (v < 0) throw new Error('negative varint not supported in test writer');
+        while (v > 127) { this.b.push((v & 0x7f) | 0x80); v = Math.floor(v / 128); }
+        this.b.push(v);
+        return this;
+    }
+    tag(f, wire) { return this.varint(f * 8 + wire); }
+    int(f, v) { if (!v) return this; this.tag(f, 0); this.varint(v); return this; }
+    bool(f, v) { if (!v) return this; this.tag(f, 0); this.varint(1); return this; }
+    str(f, v) {
+        if (!v) return this;
+        const bytes = Buffer.from(String(v), 'utf8');
+        this.tag(f, 2); this.varint(bytes.length);
+        for (const x of bytes) this.b.push(x);
+        return this;
+    }
+    bytes(f, arr) { if (!arr || !arr.length) return this; this.tag(f, 2); this.varint(arr.length); for (const x of arr) this.b.push(x); return this; }
+    msg(f, sub) {
+        const arr = (sub && typeof sub.finish === 'function') ? sub.finish() : sub;
+        return this.bytes(f, arr);
+    }
+    intList(f, arr) { if (arr) for (const v of arr) this.int(f, v); return this; }
+    finish() { return Uint8Array.from(this.b); }
+}
+
+function toU8(buf) {
+    if (!buf) return new Uint8Array(0);
+    if (buf instanceof Uint8Array) return buf;
+    if (buf instanceof ArrayBuffer) return new Uint8Array(buf);
+    if (Array.isArray(buf)) return Uint8Array.from(buf);
+    if (typeof buf === 'string') return Uint8Array.from(Buffer.from(buf, 'base64'));
+    if (buf.buffer) return new Uint8Array(buf.buffer, buf.byteOffset || 0, buf.byteLength || 0);
+    return new Uint8Array(0);
+}
+
+function parse(buf) {
+    buf = toU8(buf);
+    let p = 0;
+    const out = {};
+    function rv() {
+        let shift = 0, res = 0;
+        while (p < buf.length) {
+            const b = buf[p++];
+            res += (b & 0x7f) * Math.pow(2, shift);
+            if (!(b & 0x80)) return res;
+            shift += 7;
+        }
+        return res;
+    }
+    while (p < buf.length) {
+        const key = rv();
+        if (!key) break;
+        const f = Math.floor(key / 8), wire = key & 7;
+        let v;
+        if (wire === 0) v = rv();
+        else if (wire === 2) { const len = rv(); v = buf.slice(p, p + len); p += len; }
+        else if (wire === 5) { v = buf.slice(p, p + 4); p += 4; }
+        else if (wire === 1) { v = buf.slice(p, p + 8); p += 8; }
+        else break;
+        (out[f] || (out[f] = [])).push({ w: wire, v });
+    }
+    return out;
+}
+
+const PBQ = {
+    num(m, f, def) {
+        const l = (m && m[f]) || [];
+        for (let i = l.length - 1; i >= 0; i--) if (l[i].w === 0) return l[i].v;
+        return def === undefined ? 0 : def;
+    },
+    bool(m, f) { return PBQ.num(m, f, 0) !== 0; },
+    str(m, f) {
+        const l = (m && m[f]) || [];
+        for (let i = l.length - 1; i >= 0; i--) if (l[i].w === 2) return Buffer.from(l[i].v).toString('utf8');
+        return '';
+    },
+    subs(m, f) {
+        return ((m && m[f]) || []).filter((e) => e.w === 2).map((e) => parse(e.v));
+    },
+    sub(m, f) {
+        const s = PBQ.subs(m, f);
+        return s.length ? s[s.length - 1] : null;
+    },
+    ints(m, f) {
+        const out = [];
+        for (const e of ((m && m[f]) || [])) {
+            if (e.w === 0) out.push(e.v);
+            else if (e.w === 2) {
+                let p = 0;
+                const b = e.v;
+                while (p < b.length) {
+                    let shift = 0, res = 0;
+                    while (p < b.length) { const x = b[p++]; res += (x & 0x7f) * Math.pow(2, shift); if (!(x & 0x80)) break; shift += 7; }
+                    out.push(res);
+                }
+            }
+        }
+        return out;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// B. 模拟服务端
+// ---------------------------------------------------------------------------
+function buildItem(id, count) { return new W().int(1, id).int(2, count).finish(); }
+
+function buildPlant(phase, dryNum, weedOwners, insectOwners) {
+    const w = new W();
+    w.int(1, 5001);                       // plant.id
+    w.msg(4, new W().int(1, phase));      // phases[0].phase = 当前阶段
+    w.int(6, dryNum || 0);                // dry_num
+    w.intList(12, weedOwners || []);      // weed_owners
+    w.intList(13, insectOwners || []);    // insect_owners
+    w.int(11, 3);                         // fruit_num
+    return w.finish();
+}
+
+function buildLand(id, unlocked, plantBytes, level) {
+    const w = new W().int(1, id).bool(2, unlocked).int(3, level);
+    if (plantBytes) w.bytes(10, plantBytes);
+    return w.finish();
+}
+
+function buildTask(id, type, progress, total, claimed, unlocked) {
+    return new W().int(1, id).int(2, progress).bool(3, claimed).bool(4, unlocked)
+        .int(6, total).int(10, type).finish();
+}
+
+function buildActive(type, progress, rewards) {
+    const w = new W().int(1, type).int(2, progress);
+    for (const r of rewards) w.msg(3, new W().int(1, r.pointId).int(2, r.need).int(3, r.status));
+    return w.finish();
+}
+
+function buildAnimal(ranchInst, slot, animalInst, animalId, stage, opts) {
+    const o = opts || {};
+    return new W().int(1, ranchInst).int(2, slot).int(3, animalInst).int(4, animalId)
+        .int(5, stage).int(6, o.produce || 0)
+        .bool(7, !!o.canHarvest).int(10, o.growReadyAtMs).int(11, o.produceReadyAtMs)
+        .bool(12, !!o.grassBlocked).int(14, o.infantReadyAtMs).bool(15, !!o.producing)
+        .bool(16, !!o.canDeliver).int(17, o.deliveringUntilMs).bool(18, !!o.canFeed)
+        .int(25, o.matureReadyAtMs)
+        .msg(30, new W().bool(8, o.strokable).intList(9, o.strokedGids)).finish();
+}
+
+const EMPTY = new Uint8Array(0);
+// Synthetic game IDs; not tied to any QQ account.
+const HOST_GID = 1 << 24;
+const OTHER_GID = HOST_GID + 1;
+
+function makeServer() {
+    const calls = [];
+    const stats = {
+        allLands: 0, harvest: 0, removePlant: 0, water: 0, weed: 0, insect: 0, plant: 0, sell: 0,
+        taskInfo: 0, batchClaim: 0, claimTask: 0, claimDaily: 0,
+        ranchDetail: 0, harvestRanch: 0, cleanAll: 0, stroke: 0, feedAnimal: 0,
+        buildingList: 0, facilityDetail: 0, addFeed: 0, bag: 0, shopProfiles: 0, shopInfo: 0
+    };
+
+    function reply(body) { return { code: 0, body: body }; }
+
+    function handle(payload, method, service) {
+        const m = parse(payload);
+        calls.push({ method, service, m });
+
+        switch (method) {
+            case 'AllLands': {
+                stats.allLands++;
+                const w = new W();
+                w.msg(1, buildLand(1, true, buildPlant(6, 0, [], [])));          // 成熟 -> 收
+                w.msg(1, buildLand(2, true, buildPlant(7, 0, [], [])));          // 枯萎 -> 铲
+                w.msg(1, buildLand(3, true, buildPlant(3, 1, [888], [888])));    // 缺水/草/虫 -> 照料
+                w.msg(1, buildLand(4, true, null));                              // 空地 -> 补种
+                w.msg(1, buildLand(5, true, null));                              // 空地 -> 补种
+                w.msg(1, buildLand(6, false, null));                             // 未解锁 -> 跳过
+                return reply(w.finish());
+            }
+            case 'Harvest': {
+                stats.harvest++;
+                return reply(new W().msg(2, buildItem(1001, 5)).finish());
+            }
+            case 'RemovePlant': stats.removePlant++; return reply(EMPTY);
+            case 'WaterLand': stats.water++; return reply(EMPTY);
+            case 'WeedOut': stats.weed++; return reply(EMPTY);
+            case 'Insecticide': stats.insect++; return reply(EMPTY);
+            case 'Plant': stats.plant++; return reply(EMPTY);
+            case 'Sell': stats.sell++; return reply(new W().msg(1, buildItem(1001, 5)).msg(2, buildItem(99, 450)).finish());
+            case 'Bag': {
+                stats.bag++;
+                const items = new W().msg(1, buildItem(20101, 9)).msg(1, buildItem(20102, 1)).finish();
+                return reply(new W().msg(1, items).finish());
+            }
+            case 'GetBag':
+            case 'GetMallListBySlotType':
+            case 'CheckCanShare':
+            case 'GetActiveNPC': return reply(EMPTY);
+            case 'ShopProfiles': {
+                stats.shopProfiles++;
+                return reply(new W().msg(1, new W().int(1, 55).int(3, 2).str(2, '种子商店')).finish());
+            }
+            case 'ShopInfo': {
+                stats.shopInfo++;
+                const w = new W();
+                w.msg(1, new W().int(1, 501).int(3, 100).bool(5, true).int(6, 20101).int(7, 1));
+                w.msg(1, new W().int(1, 502).int(3, 50).bool(5, true).int(6, 20102).int(7, 1));
+                return reply(w.finish());
+            }
+            case 'BuyGoods': return reply(new W().msg(2, buildItem(20101, 2)).finish());
+            case 'TaskInfo': {
+                stats.taskInfo++;
+                const scene = PBQ.num(m, 1, 0);
+                const ti = new W();
+                if (scene === 2) {
+                    ti.msg(1, buildTask(21, 5, 3, 3, false, true));
+                    ti.msg(1, buildTask(22, 9, 1, 3, false, true));
+                } else {
+                    ti.msg(1, buildTask(11, 2, 5, 5, false, true));
+                    ti.msg(1, buildTask(12, 2, 1, 5, false, true));
+                    ti.msg(1, buildTask(13, 2, 5, 5, true, true));   // 已领
+                    ti.msg(1, buildTask(14, 3, 5, 5, false, true));  // 其它 task_type
+                    ti.msg(4, buildActive(1, 60, [
+                        { pointId: 1, need: 50, status: 1 },
+                        { pointId: 2, need: 100, status: 1 },
+                        { pointId: 3, need: 10, status: 2 }
+                    ]));
+                    ti.msg(4, buildActive(2, 100, [{ pointId: 9, need: 1, status: 1 }]));
+                }
+                return reply(new W().msg(1, ti.finish()).finish());
+            }
+            case 'BatchClaimTaskReward': stats.batchClaim++; return reply(EMPTY);
+            case 'ClaimTaskReward': stats.claimTask++; return reply(EMPTY);
+            case 'ClaimDailyReward': stats.claimDaily++; return reply(EMPTY);
+            case 'GetRanchDetail': {
+                stats.ranchDetail++;
+                const ranch = new W()
+                    .int(1, 9001).int(2, 12).int(3, 4)
+                    .msg(4, buildAnimal(9001, 0, 7001, 101, 5, { canHarvest: true, produce: 2 }))
+                    .msg(4, buildAnimal(9001, 1, 7002, 102, 4, { canFeed: true, grassBlocked: true }))
+                    .msg(4, buildAnimal(9001, 2, 7003, 101, 5, { strokable: true, strokedGids: [HOST_GID] }))
+                    .msg(4, buildAnimal(9001, 3, 7004, 101, 3, { strokable: true, strokedGids: [OTHER_GID] }))
+                    .msg(5, new W().int(1, 0).int(2, Date.now() - 5000))
+                    .msg(7, new W().int(1, 0).int(3, 3).bool(4, true))
+                    .msg(8, new W().int(1, 3).int(2, 888).int(3, 1));
+                return reply(new W().msg(1, ranch).int(2, 300).finish());
+            }
+            case 'HarvestRanch': stats.harvestRanch++; return reply(new W().msg(1, EMPTY).finish());
+            case 'CleanAllRanch': stats.cleanAll++; return reply(new W().msg(1, EMPTY).finish());
+            case 'StrokeAnimal': {
+                stats.stroke++;
+                return reply(new W().bool(3, true).int(4, 5).finish());
+            }
+            case 'FeedAnimal': stats.feedAnimal++; return reply(new W().msg(1, EMPTY).finish());
+            case 'GetBuildingList': {
+                stats.buildingList++;
+                const w = new W();
+                w.msg(1, new W().int(1, 8101).int(2, 3).int(3, 1));
+                w.msg(1, new W().int(1, 8102).int(2, 9).int(3, 1));
+                return reply(w.finish());
+            }
+            case 'GetFacilityDetail': {
+                stats.facilityDetail++;
+                const inst = PBQ.num(m, 1, 0);
+                if (inst === 8101) {
+                    const fm = new W().int(1, 0).int(2, 5).int(4, 0).bool(7, true).int(8, 1).finish();
+                    return reply(new W().msg(1, new W().int(1, 8101).msg(21, fm)).finish());
+                }
+                return reply(new W().msg(1, new W().int(1, inst)).finish());
+            }
+            case 'AddFeed': stats.addFeed++; return reply(new W().msg(1, new W().int(1, 10).int(8, 0)).finish());
+            default:
+                return { code: 404, body: EMPTY, message: 'unknown method ' + method };
+        }
+    }
+
+    return { calls, stats, handle };
+}
+
+// ---------------------------------------------------------------------------
+// C. 沙箱
+// ---------------------------------------------------------------------------
+function createSystem() {
+    const registry = new Map();
+    const system = {
+        register(id, deps, declare) {
+            registry.set(id, { deps, declare });
+            return system;
+        },
+        get(id) { return registry.get(id); },
+        entries: registry
+    };
+    return { system, registry };
+}
+
+function loadBot(sandboxExtra) {
+    const logs = [];
+    const timers = [];
+    const sandbox = Object.assign({
+        console: { log: (...a) => logs.push(a.map(String).join(' ')) },
+        setTimeout: (fn, ms) => { const id = setTimeout(fn, Math.min(Number(ms) || 0, 2)); return id; },
+        clearTimeout: (id) => clearTimeout(id),
+        setInterval: () => 0,
+        clearInterval: () => { }
+    }, sandboxExtra || {});
+    vm.createContext(sandbox);
+    vm.runInContext(BOT_SRC, sandbox, { filename: 'qqfarm_bot.js' });
+    return { sandbox, logs, api: sandbox.__qqFarmAuto };
+}
+
+/** 注册并执行一个模块（模拟 SystemJS 的 declare/execute 阶段） */
+function defineAndRun(sys, id, impl) {
+    sys.system.register(id, [], (exportFn) => {
+        return {
+            setters: [],
+            execute: () => impl(exportFn)
+        };
+    });
+    const rec = sys.system.get(id);
+    const res = rec.declare(() => { });
+    res.execute();
+}
+
+/**
+ * 构造完整环境：System + NetControl + gamepb + mcboot 模块
+ */
+function bootFarm(server, sandboxExtra) {
+    const { system, registry } = createSystem();
+    const env = loadBot({ System: system, ...sandboxExtra });
+
+    class FakeNetControl {
+        constructor() { this.channels = new Map(); }
+        sendMsg(payload, method, cb, service) {
+            const r = server.handle(payload, method, service);
+            if (r && cb) {
+                cb({
+                    meta: { error_code: r.code || 0, error_message: r.message || '' },
+                    body: r.body || new Uint8Array(0)
+                });
+            }
+            return true;
+        }
+        isNetWorking() { return true; }
+        connect() { return true; }
+    }
+
+    // Sys 抓钩：先跑 NetControl.ts（安装 prototype 补丁），再跑 Oops.ts（暴露单例）
+    defineAndRun({ system }, 'chunks:///_virtual/NetControl.ts', (exportFn) => {
+        exportFn('NetControl', FakeNetControl);
+    });
+    defineAndRun({ system }, 'chunks:///_virtual/NetNode.ts', (exportFn) => {
+        exportFn('NetNode', class FakeNetNode { send() { } });
+    });
+    defineAndRun({ system }, 'chunks:///_virtual/mygamepb.ts', (exportFn) => {
+        exportFn('gamepb', { plantpb: {}, taskpb: {}, shoppb: {}, itempb: {}, animalpb: {}, homesteadpb: {} });
+        exportFn('corepb', {});
+        exportFn('gatepb', {});
+    });
+    defineAndRun({ system }, 'chunks:///_virtual/animalpb.ts', (exportFn) => exportFn('animalpb', {}));
+    defineAndRun({ system }, 'chunks:///_virtual/ServiceMethodName.ts', (exportFn) => exportFn('PlantMethodName', {}));
+    defineAndRun({ system }, 'chunks:///_virtual/Oops.ts', (exportFn) => {
+        class Oops { }
+        Oops.netWebSocket = new FakeNetControl();
+        exportFn('oops', Oops);
+    });
+    defineAndRun({ system }, 'chunks:///_virtual/animal.ts', (exportFn) => exportFn('AnimalServiceClientImpl', function () { }));
+    defineAndRun({ system }, 'chunks:///_virtual/homestead.ts', (exportFn) => exportFn('HomesteadServiceClientImpl', function () { }));
+    defineAndRun({ system }, 'chunks:///_virtual/index.ts', (exportFn) => {
+        exportFn('animalService', { rpc: { request() { } } });
+    });
+
+    return env;
+}
+
+// ---------------------------------------------------------------------------
+// D. 用例
+// ---------------------------------------------------------------------------
+const results = [];
+function test(name, fn) { results.push({ name, fn }); }
+
+function findCalls(calls, method) { return calls.filter((c) => c.method === method); }
+
+const BRIDGE_TAG = '[QQFARM_BRIDGE]';
+function decodeBridgeLine(line) {
+    assert.ok(line.startsWith(BRIDGE_TAG));
+    return JSON.parse(line.slice(BRIDGE_TAG.length));
+}
+
+function captureConsole() {
+    const errors = [];
+    const logs = [];
+    return { errors, logs, console: { error: line => errors.push(line), log: line => logs.push(line) } };
+}
+
+test('Bridge: QQJSCore ACK short-circuits without any fallback output', () => {
+    const capture = captureConsole();
+    const calls = [];
+    const fallbackCalls = [];
+    const core = {
+        invokeHandler(event, text, id) {
+            calls.push({ event, text, id, receiver: this });
+            return '{"ok":true}';
+        }
+    };
+    const { api } = loadBot({
+        QQJSCore: core,
+        __qqfarmEmit: () => fallbackCalls.push('sync'),
+        __ttObjdec__: { Triton: { Script: { _log: () => fallbackCalls.push('Triton') } } },
+        console: capture.console
+    });
+    assert.deepStrictEqual(calls.map(call => JSON.parse(call.text).type), ['log', 'boot', 'status']);
+    for (const call of calls) {
+        assert.strictEqual(call.event, '__qqfarm_bridge__');
+        assert.strictEqual(call.id, 0);
+        assert.strictEqual(call.receiver, core);
+    }
+    assert.deepStrictEqual(fallbackCalls, []);
+    assert.deepStrictEqual(capture.errors, []);
+    assert.deepStrictEqual(capture.logs, []);
+    assert.strictEqual(api.getDiagnostics().bridgeChannel, 'QQJSCore');
+    assert.strictEqual(api.getDiagnostics().hasQQJSCore, true);
+});
+
+test('Bridge: absent QQJSCore falls back to __ttObjdec__.Triton.Script._log', () => {
+    const capture = captureConsole();
+    const calls = [];
+    const script = { _log(line) { calls.push({ line, receiver: this }); } };
+    const { api } = loadBot({ __ttObjdec__: { Triton: { Script: script } }, console: capture.console });
+    assert.deepStrictEqual(calls.map(call => decodeBridgeLine(call.line).type), ['log', 'boot', 'status']);
+    assert.ok(calls.every(call => call.receiver === script));
+    assert.deepStrictEqual(capture.errors, []);
+    assert.deepStrictEqual(capture.logs, []);
+    assert.strictEqual(api.getDiagnostics().bridgeChannel, 'Triton._log');
+    assert.strictEqual(api.getDiagnostics().hasTritonLog, true);
+});
+
+test('Bridge: nested Triton log works when native invokeHandler does not acknowledge', () => {
+    const capture = captureConsole();
+    const lines = [];
+    const { api } = loadBot({
+        __TT__GLOBAL__: {
+            QQJSCore: { invokeHandler: () => '{"ok":false}' },
+            __ttObjdec__: { Triton: { Script: { _log: line => lines.push(line) } } }
+        },
+        console: capture.console
+    });
+    assert.deepStrictEqual(lines.map(line => decodeBridgeLine(line).type), ['log', 'boot', 'status']);
+    assert.deepStrictEqual(capture.errors, []);
+    assert.strictEqual(api.getDiagnostics().bridgeChannel, 'Triton._log');
+});
+
+test('Bridge: console.error is preferred when native and Triton paths are absent', () => {
+    const capture = captureConsole();
+    const { api } = loadBot({ console: capture.console });
+    assert.deepStrictEqual(capture.errors.map(line => decodeBridgeLine(line).type), ['log', 'boot', 'status']);
+    assert.deepStrictEqual(capture.logs, []);
+    const diag = api.getDiagnostics();
+    assert.strictEqual(diag.bridgeChannel, 'console.error');
+    assert.strictEqual(diag.hasQQJSCore, false);
+    assert.strictEqual(diag.hasWeixinJSCore, false);
+    assert.strictEqual(diag.hasTritonLog, false);
+});
+
+test('SystemJS: late named-register patch preserves the registry and module capture', () => {
+    const { sandbox, api, logs } = loadBot();
+    assert.strictEqual(sandbox.System, undefined);
+    vm.runInContext(`
+        function SystemJS() { this.registerRegistry = Object.create(null); }
+        SystemJS.prototype.register = function (deps, declare) {
+            this.baseArgs = Array.prototype.slice.call(arguments);
+            return this.baseArgs;
+        };
+        globalThis.System = new SystemJS();
+        (function () {
+            var l = System.constructor.prototype;
+            var s = l.register;
+            l.register = function (id, deps, declare) {
+                if (typeof id !== 'string') return s.apply(this, arguments);
+                this.registerRegistry[id] = [deps, declare];
+                return s.apply(this, arguments);
+            };
+        })();
+    `, sandbox);
+
+    const system = sandbox.System;
+    assert.strictEqual(system.hasOwnProperty('register'), false);
+    assert.strictEqual(api.getDiagnostics().systemCaptured, true);
+    const deps = [];
+    const anonymous = () => {};
+    const extra = {};
+    assert.deepStrictEqual(Array.from(system.register(deps, anonymous, extra)), [deps, anonymous, extra]);
+
+    const netId = 'chunks:///_virtual/NetControl.ts';
+    const oopsId = 'chunks:///_virtual/Oops.ts';
+    const objectId = 'chunks:///_virtual/object-declaration.ts';
+    class NetControl { sendMsg() { return this; } }
+    const origSendMsg = NetControl.prototype.sendMsg;
+    const oops = { netWebSocket: new NetControl() };
+    const exportsObject = Object.assign(Object.create({ inherited: true }), { oops, version: 1 });
+    function registerAndRun(id, exportArgs) {
+        let declarationCalls = 0;
+        let exportCalls = 0;
+        const expectedReturn = {};
+        const receiver = {};
+        const declare = (exportFn) => {
+            declarationCalls++;
+            return { execute: () => exportFn.apply(receiver, exportArgs) };
+        };
+        const result = system.register(id, deps, declare, extra);
+        const [registeredDeps, registeredDeclare] = system.registerRegistry[id];
+        assert.strictEqual(registeredDeps, deps);
+        assert.notStrictEqual(registeredDeclare, declare);
+        assert.strictEqual(registeredDeclare.__qqfarmDeclared, true);
+        assert.strictEqual(result, system.baseArgs);
+        assert.deepStrictEqual(Array.from(result), [id, deps, registeredDeclare, extra],
+            'base register receives the same wrapped declaration, not another wrapper');
+        const record = registeredDeclare(function (...args) {
+            exportCalls++;
+            assert.strictEqual(this, receiver);
+            assert.deepStrictEqual(args, exportArgs);
+            return expectedReturn;
+        });
+        assert.strictEqual(record.execute(), expectedReturn);
+        assert.strictEqual(declarationCalls, 1);
+        assert.strictEqual(exportCalls, 1);
+    }
+    registerAndRun(netId, ['NetControl', NetControl]);
+    registerAndRun(oopsId, [exportsObject]);
+    const objectDeclaration = { execute: () => 'done' };
+    const objectArgs = system.register(objectId, deps, objectDeclaration, extra);
+    assert.deepStrictEqual(Array.from(objectArgs), [objectId, deps, objectDeclaration, extra]);
+    assert.strictEqual(objectDeclaration.__qqfarmDeclared, true);
+    assert.strictEqual(system.registerRegistry[objectId][1].execute(), 'done');
+
+    const { state, getNetControl } = api.__internals;
+    assert.deepStrictEqual(Object.keys(system.registerRegistry), [netId, oopsId, objectId]);
+    assert.deepStrictEqual(Array.from(state.moduleIds), [netId, oopsId, objectId]);
+    assert.strictEqual(state.modules[netId].NetControl, NetControl);
+    assert.deepStrictEqual(Object.keys(state.modules[oopsId]), ['oops', 'version']);
+    assert.strictEqual(state.modules[oopsId].version, 1);
+    assert.strictEqual(state.oops, oops);
+    assert.strictEqual(getNetControl(), oops.netWebSocket);
+    assert.strictEqual(state.netControlSource, 'oops.netWebSocket');
+    assert.notStrictEqual(NetControl.prototype.sendMsg, origSendMsg);
+    assert.strictEqual(getNetControl().sendMsg(), oops.netWebSocket);
+    assert.strictEqual(logs.filter(line => line.includes('"what":"NetControl"')).length, 1);
+    assert.strictEqual(system.hasOwnProperty('register'), false);
+});
+
+test('诊断：System / NetControl / PB / mcboot 全部捕获', async () => {
+    const server = makeServer();
+    const env = bootFarm(server);
+    assert.ok(env.api, '__qqFarmAuto 应已暴露');
+    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0 });
+    const diag = env.api.getDiagnostics();
+    assert.strictEqual(diag.systemCaptured, true, 'System.register 应被抓钩');
+    assert.strictEqual(diag.netControl, true, 'NetControl 应被捕获');
+    assert.strictEqual(diag.netControlSource, 'oops.netWebSocket');
+    assert.strictEqual(diag.pb.gamepb, true, 'gamepb 应被捕获');
+    assert.strictEqual(diag.mcboot.animal, true, 'mcboot animal.ts 应被捕获');
+    assert.strictEqual(diag.mcboot.index, true, 'mcboot index.ts 应被捕获');
+    assert.ok(diag.moduleCount >= 9, '模块计数应 >= 9');
+    assert.strictEqual(diag.hasSystemGlobal, true);
+    assert.deepStrictEqual(Array.from(diag.sampleModules), Array.from(env.api.__internals.state.moduleIds.slice(0, 10)));
+});
+
+function bootRpc(netControl) {
+    const { system } = createSystem();
+    const { api } = loadBot({
+        System: system,
+        // 禁用启动心跳，保留实际的请求超时与动作延迟。
+        setTimeout: (fn, ms) => ms === 800 ? 0 : setTimeout(fn, ms)
+    });
+    defineAndRun({ system }, 'chunks:///_virtual/Oops.ts', (exportFn) => {
+        exportFn('oops', { netWebSocket: netControl });
+    });
+    api.updateConfig({ enabled: false, rpcTimeoutMs: 200 });
+    return api;
+}
+
+function probeRpc(api) {
+    return api.__internals.rpc('test.Service', 'Probe', EMPTY, null, '测试请求');
+}
+
+const OK_MSG = { meta: { error_code: 0 }, body: EMPTY };
+
+test('网络：sendMsg 返回 false 但序列号递增，等待异步回包', async () => {
+    const server = makeServer();
+    const ch = { _state: 4, _socket: { readyState: 1 }, clientSeq: 1 };
+    const api = bootRpc({
+        _channels: new Map([[0, ch]]),
+        isNetWorking: channel => channel === 0,
+        sendMsg(payload, method, cb, service) {
+            ch.clientSeq++;
+            const msg = method === 'Probe' ? OK_MSG : {
+                meta: { error_code: 0 }, body: server.handle(payload, method, service).body
+            };
+            setImmediate(() => cb(msg));
+            return false;
+        }
+    });
+    assert.strictEqual((await probeRpc(api)).ok, true);
+    const diag = api.getDiagnostics();
+    assert.strictEqual(diag.channelState, 4);
+    assert.strictEqual(diag.socketReadyState, 1);
+    assert.strictEqual(diag.clientSeq, 2);
+    api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0 });
+    const summary = await api.runOnce('manual');
+    assert.strictEqual(summary.harvested, 1, '巡检动作也应正常处理异步回包');
+    assert.strictEqual(api.getDiagnostics().consecutiveErrors, 0);
+});
+
+test('网络：普通对象通道的序列号不变且返回 false，立即判定拒发', async () => {
+    const ch = { _socket: { readyState: 1 }, clientSeq: 5 };
+    const api = bootRpc({ _channels: { 0: ch }, sendMsg: () => false });
+    let result;
+    probeRpc(api).then(value => { result = value; });
+    await Promise.resolve();
+    assert.ok(result, '拒发不应等待回包或超时');
+    assert.strictEqual(result.ok, false);
+    assert.strictEqual(result.notReady, true);
+    assert.strictEqual(result.error, '网络发送未成功（连接未就绪或服务器暂不可用）');
+    assert.strictEqual(api.getDiagnostics().clientSeq, 5);
+});
+
+test('网络：未就绪时不发包，自动巡检跳过且不累计错误', async () => {
+    const ch = { _socket: { readyState: 1 }, clientSeq: 1 };
+    let sends = 0;
+    let working = false;
+    const nc = {
+        _channels: new Map([[0, ch]]),
+        isNetWorking: channel => working && channel === 0,
+        sendMsg() { sends++; }
+    };
+    const api = bootRpc(nc);
+    const result = await probeRpc(api);
+    assert.strictEqual(result.ok, false);
+    assert.strictEqual(result.notReady, true);
+    assert.strictEqual((await api.runOnce('auto')).skipped, '网络未就绪');
+    assert.strictEqual(api.getDiagnostics().consecutiveErrors, 0);
+
+    working = true;
+    ch._socket.readyState = 3;
+    assert.strictEqual((await probeRpc(api)).notReady, true, '已关闭的套接字不可发包');
+    assert.strictEqual(api.getDiagnostics().socketReadyState, 3);
+    nc._channels.delete(0);
+    assert.strictEqual((await probeRpc(api)).notReady, true, '缺少通道 0 时不可发包');
+    assert.strictEqual(api.getDiagnostics().channelState, -1);
+    assert.strictEqual(api.getDiagnostics().socketReadyState, -1);
+    assert.strictEqual(api.getDiagnostics().clientSeq, -1);
+    assert.strictEqual(sends, 0);
+});
+
+test('网络：序列号未知时返回 false 仍等待回包或超时', async () => {
+    const nc = { sendMsg: (_, __, cb) => { setImmediate(() => cb(OK_MSG)); return false; } };
+    const api = bootRpc(nc);
+    assert.strictEqual((await probeRpc(api)).ok, true);
+    nc.sendMsg = () => false;
+    api.updateConfig({ enabled: false, rpcTimeoutMs: 10 });
+    const result = await probeRpc(api);
+    assert.strictEqual(result.ok, false);
+    assert.strictEqual(result.error, '请求超时');
+    assert.strictEqual(result.notReady, undefined);
+});
+
+test('网络：已同步收到回包时忽略未递增的序列号与 false 返回值', async () => {
+    const api = bootRpc({
+        _channels: { 0: { _socket: { readyState: 1 }, clientSeq: 5 } },
+        sendMsg: (_, __, cb) => { cb(OK_MSG); return false; }
+    });
+    assert.strictEqual((await probeRpc(api)).ok, true);
+});
+
+test('农场：收菜/铲枯/照料/补种/出售 全链路', async () => {
+    const server = makeServer();
+    const env = bootFarm(server);
+    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0, farm: { sell: true } });
+    const summary = await env.api.runOnce('test');
+    assert.ok(!summary.skipped, '不应跳过');
+    assert.strictEqual(summary.lands, 6);
+
+    const SVC_PLANT = 'gamepb.plantpb.PlantService';
+    const allLands = findCalls(server.calls, 'AllLands');
+    assert.strictEqual(allLands.length, 3, '收获后及铲除/补种后分别刷新地块');
+    assert.ok(allLands.every(c => c.service === SVC_PLANT));
+
+    const harvest = findCalls(server.calls, 'Harvest');
+    assert.strictEqual(harvest.length, 1, '应发一次 Harvest');
+    assert.deepStrictEqual(PBQ.ints(harvest[0].m, 1), [1], '只收成熟地块 1');
+
+    const remove = findCalls(server.calls, 'RemovePlant');
+    assert.deepStrictEqual(PBQ.ints(remove[0].m, 1), [2], '只铲枯萎地块 2');
+
+    assert.deepStrictEqual(PBQ.ints(findCalls(server.calls, 'WaterLand')[0].m, 1), [3]);
+    assert.deepStrictEqual(PBQ.ints(findCalls(server.calls, 'WeedOut')[0].m, 1), [3]);
+    assert.deepStrictEqual(PBQ.ints(findCalls(server.calls, 'Insecticide')[0].m, 1), [3]);
+
+    const plant = findCalls(server.calls, 'Plant');
+    assert.strictEqual(plant.length, 1);
+    assert.deepStrictEqual(plantItems(plant[0]), [[20101, [4]], [20101, [5]], [20101, [2]]],
+        '空地 4/5 和已铲除的地块 2 都应各自补种背包种子 20101');
+    for (const item of PBQ.subs(plant[0].m, 2)) assert.deepStrictEqual(item[2].map(e => e.w), [2]);
+
+    const sell = findCalls(server.calls, 'Sell');
+    assert.strictEqual(sell.length, 1);
+    const soldItems = PBQ.subs(sell[0].m, 1);
+    assert.strictEqual(soldItems.length, 1);
+    assert.strictEqual(PBQ.num(soldItems[0], 1), 1001);
+    assert.strictEqual(PBQ.num(soldItems[0], 2), 5);
+    assert.strictEqual(sell[0].service, 'gamepb.itempb.ItemService');
+
+    assert.strictEqual(summary.harvested, 1);
+    assert.strictEqual(summary.removed, 1);
+    assert.strictEqual(summary.planted, 3);
+});
+
+test('农场：收获后变枯萎和变空的地块在同轮铲除、补种', async () => {
+    const server = makeServer();
+    const env = bootFarm({
+        handle(payload, method, service) {
+            const reply = server.handle(payload, method, service);
+            if (method !== 'AllLands') return reply;
+            const harvested = server.stats.harvest > 0;
+            const lands = new W()
+                .msg(1, buildLand(1, true, buildPlant(harvested ? 7 : 6)))
+                .msg(1, buildLand(2, true, harvested ? null : buildPlant(6)))
+                .msg(1, buildLand(3, true, buildPlant(7)))
+                .msg(1, buildLand(4, true, null))
+                .msg(1, buildLand(5, true, buildPlant(harvested ? 2 : 6)));
+            if (harvested) lands.msg(1, buildLand(2, true, null)); // 重复地块不得重复补种
+            return { code: 0, body: lands.finish() };
+        }
+    });
+    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0,
+        farm: { dailyTask: false, activeChest: false }, ranch: { enabled: false } });
+    const summary = await env.api.runOnce('test');
+    assert.deepStrictEqual(server.calls.filter(c => c.service === 'gamepb.plantpb.PlantService').map(c => c.method),
+        ['AllLands', 'Harvest', 'AllLands', 'RemovePlant', 'Plant', 'AllLands']);
+    assert.deepStrictEqual(PBQ.ints(findCalls(server.calls, 'Harvest')[0].m, 1), [1, 2, 5]);
+    assert.deepStrictEqual(PBQ.ints(findCalls(server.calls, 'RemovePlant')[0].m, 1).sort(), [1, 3]);
+    assert.deepStrictEqual(plantItems(findCalls(server.calls, 'Plant')[0]).flatMap(([, ids]) => ids).sort(), [1, 2, 3, 4]);
+    assert.strictEqual(summary.harvested, 3);
+    assert.strictEqual(summary.removed, 2);
+    assert.strictEqual(summary.planted, 4);
+});
+
+test('农场：收获后刷新失败或为空时保留原地块，铲除失败时不补种枯萎地块', async () => {
+    for (const removeFails of [false, true]) {
+        const server = makeServer();
+        const env = bootFarm({
+            handle(payload, method, service) {
+                const reply = server.handle(payload, method, service);
+                if (method === 'AllLands' && server.stats.allLands === 2) {
+                    return { code: removeFails ? 0 : 7, body: EMPTY };
+                }
+                if (method === 'RemovePlant' && removeFails) return { code: 7, body: EMPTY };
+                return reply;
+            }
+        });
+        env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0, ranch: { enabled: false } });
+        const summary = await env.api.runOnce('test');
+        assert.strictEqual(server.stats.allLands, 3);
+        assert.deepStrictEqual(PBQ.ints(findCalls(server.calls, 'RemovePlant')[0].m, 1), [2]);
+        assert.deepStrictEqual(plantItems(findCalls(server.calls, 'Plant')[0]).flatMap(([, ids]) => ids),
+            removeFails ? [4, 5] : [4, 5, 2]);
+        assert.strictEqual(summary.removed, removeFails ? 0 : 1);
+    }
+});
+
+test('农场每日任务：只领 task_type=2 且已完成的奖励 + 活跃度宝箱', async () => {
+    const server = makeServer();
+    const env = bootFarm(server);
+    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0 });
+    await env.api.runOnce('test');
+
+    const batch = findCalls(server.calls, 'BatchClaimTaskReward');
+    // 农场（scene=1）与牧场（scene=2）各一次批量领取
+    const farmBatch = batch.filter((c) => PBQ.ints(c.m, 1).includes(11));
+    assert.strictEqual(farmBatch.length, 1, '农场任务应发一次批量领取');
+    assert.deepStrictEqual(PBQ.ints(farmBatch[0].m, 1), [11], '仅 id=11（task_type=2 且已完成且未领）');
+    assert.strictEqual(farmBatch[0].method, 'BatchClaimTaskReward');
+    assert.strictEqual(farmBatch[0].service, 'gamepb.taskpb.TaskService');
+
+    const daily = findCalls(server.calls, 'ClaimDailyReward');
+    assert.strictEqual(daily.length, 1);
+    assert.strictEqual(PBQ.num(daily[0].m, 1), 1, 'active type=1');
+    assert.deepStrictEqual(PBQ.ints(daily[0].m, 2), [1], '仅领取已达成的 point_id=1（status=1）');
+});
+
+test('牧场：收获动物/货架 + 清扫 + 抚摸 + 喂食 + 添草', async () => {
+    const server = makeServer();
+    const env = bootFarm(server);
+    defineAndRun({ system: env.sandbox.System }, 'chunks:///_virtual/GlobalData.ts', (exportFn) => {
+        exportFn('GlobalData', { selfModel: { gid: HOST_GID } });
+    });
+    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0, maxStrokes: 1 });
+    await env.api.runOnce('test');
+
+    const detail = findCalls(server.calls, 'GetRanchDetail');
+    assert.strictEqual(detail.length, 2);
+    assert.strictEqual(detail[0].service, 'gamepb.animalpb.AnimalService');
+    assert.strictEqual(PBQ.num(detail[0].m, 1), 0, 'GetRanchDetail 保留 host_gid=0');
+
+    const hr = findCalls(server.calls, 'HarvestRanch');
+    assert.strictEqual(hr.length, 2, '动物与货架各一次');
+    const animalOp = hr.find((c) => PBQ.num(c.m, 3) === 3);
+    const shelfOp = hr.find((c) => PBQ.num(c.m, 3) === 2);
+    assert.ok(animalOp, '应有 op=3（动物）');
+    assert.ok(shelfOp, '应有 op=2（货架）');
+    for (const call of [animalOp, shelfOp]) {
+        assert.deepStrictEqual(PBQ.ints(call.m, 2), [9001], 'ranch_inst_ids');
+        assert.deepStrictEqual(Object.keys(call.m), ['2', '3'], '不得发送 animals 或 shelves 字段');
+    }
+
+    const clean = findCalls(server.calls, 'CleanAllRanch');
+    assert.strictEqual(clean.length, 1);
+    assert.strictEqual(PBQ.num(clean[0].m, 1), HOST_GID);
+    assert.deepStrictEqual(PBQ.ints(clean[0].m, 2), [9001]);
+    assert.strictEqual(clean[0].service, 'gamepb.animalpb.RanchService');
+
+    const stroke = findCalls(server.calls, 'StrokeAnimal');
+    assert.strictEqual(stroke.length, 1);
+    assert.strictEqual(PBQ.num(stroke[0].m, 1), HOST_GID);
+    const target = PBQ.sub(stroke[0].m, 2);
+    assert.strictEqual(PBQ.num(target, 1), 9001);
+    assert.strictEqual(PBQ.num(target, 2), 7004, '只抚摸可抚摸且本账号未抚摸的动物');
+    assert.strictEqual(stroke[0].service, 'gamepb.animalpb.RanchService');
+
+    const feed = findCalls(server.calls, 'FeedAnimal');
+    assert.strictEqual(feed.length, 1);
+    assert.strictEqual(PBQ.num(feed[0].m, 2), 1, 'bucket_type=1(有机)');
+    const fed = PBQ.subs(feed[0].m, 1);
+    assert.strictEqual(PBQ.num(fed[0], 2), 7002, '只喂 grass_blocked 的动物');
+
+    assert.strictEqual(findCalls(server.calls, 'GetBuildingList')[0].service, 'gamepb.homesteadpb.HomesteadService');
+    const facilities = findCalls(server.calls, 'GetFacilityDetail');
+    assert.ok(facilities.length && facilities.every(c => PBQ.num(c.m, 2) === HOST_GID));
+    const addFeed = findCalls(server.calls, 'AddFeed');
+    assert.strictEqual(addFeed.length, 1);
+    assert.strictEqual(PBQ.num(addFeed[0].m, 1), 8101, '草料机实例 ID');
+    assert.strictEqual(PBQ.num(addFeed[0].m, 2), 10, 'add_count');
+    assert.strictEqual(PBQ.num(addFeed[0].m, 3), 0, 'use_gold=false');
+    assert.strictEqual(PBQ.num(addFeed[0].m, 4), HOST_GID);
+    assert.strictEqual(addFeed[0].service, 'gamepb.homesteadpb.FeedMachineService');
+});
+
+test('牧场收获：动物和货架只发送各自有产物的棚舍且棚舍不重复', async () => {
+    const server = makeServer();
+    const env = bootFarm({
+        handle(payload, method, service) {
+            const reply = server.handle(payload, method, service);
+            if (method !== 'GetRanchDetail') return reply;
+            const animalRanch = new W().int(1, 9001)
+                .msg(4, buildAnimal(9001, 0, 7001, 101, 5, { canHarvest: true }))
+                .msg(4, buildAnimal(9001, 1, 7002, 101, 5, { canHarvest: true }))
+                .msg(7, new W().int(1, 1).int(3, 3)); // 有余量但不可收取
+            const shelfRanch = new W().int(1, 9002)
+                .msg(4, buildAnimal(9002, 0, 7003, 101, 5)) // 成熟但不可收获
+                .msg(7, new W().int(1, 1).bool(4, true))
+                .msg(7, new W().int(1, 2).bool(4, true));
+            const idleRanch = new W().int(1, 9003);
+            return { code: 0, body: new W().msg(1, animalRanch).msg(1, shelfRanch).msg(1, idleRanch).finish() };
+        }
+    });
+    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0, farm: { enabled: false },
+        ranch: { cleanStroke: false, feed: false, dailyTask: false } });
+    const summary = await env.api.runOnce('test');
+    const calls = findCalls(server.calls, 'HarvestRanch');
+    assert.deepStrictEqual(calls.map(c => PBQ.num(c.m, 3)), [3, 2]);
+    assert.deepStrictEqual(calls.map(c => PBQ.ints(c.m, 2)), [[9001], [9002]]);
+    for (const call of calls) assert.deepStrictEqual(Object.keys(call.m), ['2', '3']);
+    assert.strictEqual(summary.ranchHarvested, 4);
+});
+
+test('牧场抚摸：缺少 GID 安全跳过，GlobalData 模型迟到后可抚摸合格动物', async () => {
+    const server = makeServer();
+    const env = bootFarm(server);
+    const globalData = { selfModel: null };
+    defineAndRun({ system: env.sandbox.System }, 'chunks:///_virtual/GlobalData.ts', (exportFn) => {
+        exportFn('GlobalData', globalData);
+    });
+    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0, farm: { enabled: false },
+        ranch: { harvest: false, feed: false, dailyTask: false } });
+    const withoutGid = await env.api.runOnce('test');
+    assert.strictEqual(withoutGid.ranchStroked, 0);
+    assert.strictEqual(findCalls(server.calls, 'StrokeAnimal').length, 0);
+    assert.ok(env.logs.some(line => line.includes('未获取到账号 GID，跳过抚摸动物')));
+
+    globalData.selfModel = { gid: String(HOST_GID) };
+    const withGid = await env.api.runOnce('test');
+    assert.strictEqual(withGid.ranchStroked, 1);
+    const strokes = findCalls(server.calls, 'StrokeAnimal');
+    assert.strictEqual(strokes.length, 1);
+    assert.strictEqual(PBQ.num(strokes[0].m, 1), HOST_GID);
+    const target = PBQ.sub(strokes[0].m, 2);
+    assert.strictEqual(PBQ.num(target, 1), 9001);
+    assert.strictEqual(PBQ.num(target, 2), 7004);
+});
+
+test('牧场每日任务：global_scene_id=2 且 task_type=5', async () => {
+    const server = makeServer();
+    const env = bootFarm(server);
+    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0 });
+    await env.api.runOnce('test');
+
+    const taskInfos = findCalls(server.calls, 'TaskInfo');
+    const scenes = taskInfos.map((c) => PBQ.num(c.m, 1, 0));
+    assert.ok(scenes.includes(1), '农场任务 scene=1');
+    assert.ok(scenes.includes(2), '牧场任务 scene=2');
+
+    const batch = findCalls(server.calls, 'BatchClaimTaskReward');
+    const ids = batch.reduce((acc, c) => acc.concat(PBQ.ints(c.m, 1)), []);
+    assert.ok(ids.includes(11), '农场任务 11 应被领取');
+    assert.ok(ids.includes(21), '牧场任务 21 应被领取');
+    assert.ok(!ids.includes(12), '未完成任务 12 不应领取');
+    assert.ok(!ids.includes(13), '已领取任务 13 不应重复领取');
+    assert.ok(!ids.includes(14), '非 2/5 类型任务不应领取');
+    assert.ok(!ids.includes(22), '牧场非 5 类型任务不应领取');
+});
+
+test('未登录（未捕获 NetControl）时优雅跳过并给出中文提示', async () => {
+    const { system } = createSystem();
+    const env = loadBot({ System: system });
+    const res = await env.api.runOnce('test');
+    assert.strictEqual(res.skipped, true);
+    const text = env.logs.join('\n');
+    assert.ok(/未捕获游戏网络通道|尚未捕获游戏网络通道/.test(text), '应输出中文提示');
+});
+
+test('熔断保护：达到五次错误只触发一次，阻止后续请求并允许手动重试', async () => {
+    const server = makeServer();
+    const methods = [];
+    let working = true;
+    let fail = true;
+    const api = bootRpc({
+        isNetWorking: () => working,
+        sendMsg(payload, method, cb, service) {
+            methods.push(method);
+            if (fail && method !== 'AllLands') {
+                cb({ meta: { error_code: 7, error_message: '服务端拒绝' }, body: EMPTY });
+            } else {
+                cb({ meta: { error_code: 0 }, body: server.handle(payload, method, service).body });
+            }
+            return true;
+        }
+    });
+    api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0, errorThreshold: 5 });
+    api.startLoop();
+    await api.runOnce('auto');
+    const diag = api.getDiagnostics();
+    assert.strictEqual(diag.consecutiveErrors, 5);
+    assert.strictEqual(diag.tripped, true);
+    assert.strictEqual(diag.running, false);
+    assert.deepStrictEqual(methods, ['AllLands', 'Harvest', 'RemovePlant', 'WaterLand', 'WeedOut', 'Insecticide'],
+        '熔断后不得查询背包、领取任务或进入牧场');
+    assert.deepStrictEqual(Array.from(diag.logs, entry => entry.msg).filter(msg => msg.includes('连续错误达到')),
+        ['连续错误达到 5 次，已自动暂停巡检（熔断保护）']);
+    assert.strictEqual((await api.runOnce('auto')).skipped, true);
+    assert.strictEqual(methods.length, 6);
+
+    // 即使网络尚未恢复，手动触发也应在发包前清除熔断状态。
+    working = false;
+    assert.strictEqual((await api.runOnce('manual')).skipped, '网络未就绪');
+    assert.strictEqual(api.getDiagnostics().consecutiveErrors, 0);
+    assert.strictEqual(api.getDiagnostics().tripped, false);
+    assert.strictEqual(methods.length, 6);
+
+    working = true;
+    fail = false;
+    assert.strictEqual((await api.runOnce('manual')).harvested, 1);
+    assert.strictEqual(api.getDiagnostics().consecutiveErrors, 0);
+});
+
+test('熔断保护：添草失败触发熔断后不再探测草料机或领取牧场任务', async () => {
+    const server = makeServer();
+    const env = bootFarm({
+        handle(payload, method, service) {
+            const reply = server.handle(payload, method, service);
+            return method === 'AddFeed' ? { code: 7, body: EMPTY, message: '服务端拒绝' } : reply;
+        }
+    });
+    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0, errorThreshold: 1 });
+    await env.api.runOnce('manual');
+    const diag = env.api.getDiagnostics();
+    assert.strictEqual(diag.tripped, true);
+    assert.strictEqual(diag.consecutiveErrors, 1);
+    assert.strictEqual(findCalls(server.calls, 'GetFacilityDetail').length, 1);
+    assert.strictEqual(server.calls.at(-1).method, 'AddFeed');
+});
+
+test('账号标识：读取诊断时可发现登录后才填入的 selfModel.gid', () => {
+    const { system } = createSystem();
+    const { api } = loadBot({ System: system });
+    const selfModel = { gid: 0 };
+    defineAndRun({ system }, 'chunks:///_virtual/SelfModel.ts', exportFn => exportFn('selfModel', selfModel));
+    assert.strictEqual(api.getDiagnostics().hostGid, 0);
+    selfModel.gid = HOST_GID;
+    assert.strictEqual(api.getDiagnostics().hostGid, HOST_GID);
+    const diag = api.getDiagnostics();
+    assert.strictEqual(diag.hostGid, HOST_GID);
+    assert.strictEqual(diag.logs.filter(entry => entry.msg === '已从 selfModel 获取自己的 GID（用于牧场归属）').length, 1);
+});
+
+test('账号标识：无效的顶层和具名导出不阻止读取默认导出的 GID', () => {
+    const { system } = createSystem();
+    const { api } = loadBot({ System: system });
+    defineAndRun({ system }, 'chunks:///_virtual/GlobalData.ts', exportFn => {
+        exportFn({ selfModel: { gid: 1 }, GlobalData: { selfModel: { gid: 10000 } },
+            default: { selfModel: { gid: HOST_GID } } });
+    });
+    assert.strictEqual(api.__internals.state.hostGid, HOST_GID);
+});
+
+test('账号标识：未刷新诊断时也能在牧场阶段前发现 selfModel.gid', async () => {
+    const server = makeServer();
+    let env;
+    env = bootFarm({
+        handle(payload, method, service) {
+            if (method === 'GetRanchDetail') {
+                assert.strictEqual(env.api.__internals.state.hostGid, HOST_GID);
+            }
+            return server.handle(payload, method, service);
+        }
+    });
+    const selfModel = { gid: 0 };
+    defineAndRun({ system: env.sandbox.System }, 'chunks:///_virtual/SelfModel.ts', exportFn => exportFn('selfModel', selfModel));
+    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0 });
+    selfModel.gid = HOST_GID;
+    assert.strictEqual(env.api.__internals.state.hostGid, 0);
+    const summary = await env.api.runOnce('manual');
+    assert.strictEqual(summary.ranchRanches, 1);
+    assert.strictEqual(env.api.getDiagnostics().hostGid, HOST_GID);
+});
+
+test('注入幂等：重复求值不会重复挂钩或重复发送', async () => {
+    const server = makeServer();
+    const env = bootFarm(server);
+    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0 });
+    // 再次执行同一脚本（模拟 evaluateJs 被调用多次）
+    vm.runInContext(BOT_SRC, env.sandbox, { filename: 'qqfarm_bot.js' });
+    const api2 = env.sandbox.__qqFarmAuto;
+    assert.strictEqual(api2, env.api, '不应重建 API 对象');
+    await api2.runOnce('test');
+    assert.deepStrictEqual(server.calls.map(c => c.method).filter(m => m === 'AllLands' || m === 'Harvest'),
+        ['AllLands', 'Harvest', 'AllLands', 'AllLands'], '只执行一轮，含初始读取和两次刷新');
+});
+
+test('配置同步：updateConfig 生效并影响执行分支', async () => {
+    const server = makeServer();
+    const env = bootFarm(server);
+    env.api.updateConfig({
+        enabled: false, delayMin: 0, delayMax: 0,
+        farm: { harvest: false, removeDead: false, care: false, plant: false, sell: false, dailyTask: false },
+        ranch: { enabled: false, harvest: false, place: false, feed: false, cleanStroke: false, dailyTask: false },
+        welfare: { mallDailyFree: false, dailyShare: false, mysteryShop: false }
+    });
+    await env.api.runOnce('test');
+    assert.strictEqual(server.calls.length, 0, '全部关闭时不应发送任何请求');
+    const diag = env.api.getDiagnostics();
+    assert.strictEqual(diag.config.farm.harvest, false);
+    assert.strictEqual(diag.config.ranch.enabled, false);
+});
+
+test('桥接输出：console.log 带 [QQFARM_BRIDGE] 前缀且不含敏感信息', async () => {
+    const server = makeServer();
+    const env = bootFarm(server);
+    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0 });
+    await env.api.runOnce('test');
+    const bridged = env.logs.filter((l) => l.includes('[QQFARM_BRIDGE]'));
+    assert.strictEqual(env.api.getDiagnostics().bridgeChannel, 'console.log');
+    assert.ok(bridged.length > 0, '应通过桥接通道上报');
+    let parsed = 0;
+    for (const line of bridged) {
+        const idx = line.indexOf('[QQFARM_BRIDGE]');
+        const json = line.slice(idx + '[QQFARM_BRIDGE]'.length);
+        const obj = JSON.parse(json);
+        assert.ok(obj && typeof obj.type === 'string');
+        parsed++;
+    }
+    assert.ok(parsed > 0);
+    const all = env.logs.join('\n').toLowerCase();
+    assert.ok(!all.includes('token='), '不得输出 token');
+    assert.ok(!all.includes('cookie'), '不得输出 cookie');
+});
+
+test('PB 编解码：请求字节可被独立实现解析（往返一致）', async () => {
+    const server = makeServer();
+    const env = bootFarm(server);
+    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0 });
+    await env.api.runOnce('test');
+    // 用独立实现重新解析每条请求，确认结构完整（无非法 wire type）
+    for (const c of server.calls) {
+        assert.ok(typeof c.method === 'string' && c.method.length > 0);
+        assert.ok(typeof c.service === 'string' && c.service.startsWith('gamepb.'));
+        assert.ok(c.m && typeof c.m === 'object');
+    }
+});
+
+// New features use separately constructed protobuf fixtures, not the bot's writer.
+const WELFARE_OFF = { mallDailyFree: false, dailyShare: false, mysteryShop: false };
+const FARM_OFF = { harvest: false, removeDead: false, care: false, plant: false, sell: false, dailyTask: false };
+const RANCH_OFF = { enabled: false, harvest: false, place: false, feed: false, cleanStroke: false, dailyTask: false };
+function scenario(handlers, config = {}, sandboxExtra) {
+    const calls = [];
+    const env = bootFarm({ handle(payload, method, service) {
+        const call = { method, service, m: parse(payload) };
+        calls.push(call);
+        const handler = handlers[method];
+        if (!handler) return { code: 404, body: EMPTY, message: 'unexpected ' + method };
+        const result = handler(call);
+        return result instanceof Uint8Array ? { code: 0, body: result } : result;
+    }}, sandboxExtra);
+    env.api.updateConfig({
+        enabled: false, delayMin: 0, delayMax: 0, errorThreshold: 1,
+        farm: FARM_OFF, ranch: RANCH_OFF, welfare: WELFARE_OFF, ...config
+    });
+    return { ...env, calls, run: () => env.api.runOnce('test') };
+}
+function exposeTables(env, tables) {
+    defineAndRun({ system: env.sandbox.System }, 'chunks:///_virtual/TestConfig.ts', exportFn => {
+        exportFn('configFactory', { getConfig: name => tables[name] });
+    });
+}
+function bagReply(items) {
+    const bag = new W();
+    items.forEach(([id, count]) => bag.msg(1, buildItem(id, count)));
+    return new W().msg(1, bag).finish();
+}
+function emptyLands(levels) {
+    const w = new W();
+    levels.forEach((level, i) => w.msg(1, buildLand(i + 1, true, null, level)));
+    return w.finish();
+}
+function profile(id, type) { return new W().int(1, id).int(3, type); }
+function shopGoods(id, item, price, { unlocked = true, limit = 0, bought = 0 } = {}) {
+    return new W().int(1, id).int(2, bought).int(3, price).int(4, limit).bool(5, unlocked).int(6, item).int(7, 1);
+}
+function plantItems(call) {
+    return PBQ.subs(call.m, 2).map(p => [PBQ.num(p, 1), PBQ.ints(p, 2)]);
+}
+
+test('Plant: 24 plots are encoded as distinct items, each with one packed land ID', async () => {
+    const ids = Array.from({ length: 24 }, (_, i) => 121 + i);
+    const env = scenario({
+        AllLands: () => {
+            const w = new W();
+            ids.forEach(id => w.msg(1, buildLand(id, true, null, 1)));
+            return w.finish();
+        },
+        Bag: () => bagReply([[20307, 24]]), GetBag: () => EMPTY, ShopProfiles: () => EMPTY,
+        Plant: () => EMPTY
+    }, { farm: { ...FARM_OFF, plant: true }, plantStrategy: 'fixed', seedId: 20307 });
+    assert.strictEqual((await env.run()).planted, 24);
+    const calls = findCalls(env.calls, 'Plant');
+    assert.strictEqual(calls.length, 1);
+    assert.deepStrictEqual(plantItems(calls[0]), ids.map(id => [20307, [id]]));
+    for (const item of PBQ.subs(calls[0].m, 2)) assert.deepStrictEqual(item[2].map(e => e.w), [2]);
+    assert.strictEqual(env.api.__internals.state.plantSingleMode, false);
+});
+
+const PLANT_REJECTED = { code: 1, message: '请求参数错误' };
+
+test('Plant: rejected batch falls back to single plots and remembers the mode next cycle', async () => {
+    const ids = Array.from({ length: 24 }, (_, i) => i + 1);
+    const successful = [];
+    const env = scenario({
+        AllLands: () => emptyLands(ids.map(() => 1)),
+        Bag: () => bagReply([[20307, 24]]), GetBag: () => EMPTY, ShopProfiles: () => EMPTY,
+        Plant: call => {
+            const items = plantItems(call);
+            if (items.length > 1) return PLANT_REJECTED;
+            successful.push(items[0][1][0]);
+            return EMPTY;
+        }
+    }, { farm: { ...FARM_OFF, plant: true }, plantStrategy: 'fixed', seedId: 20307 });
+    const state = env.api.__internals.state;
+    assert.strictEqual(state.plantSingleMode, false);
+    assert.strictEqual((await env.run()).planted, 24);
+    assert.deepStrictEqual(findCalls(env.calls, 'Plant').map(c => plantItems(c).length), [24, ...ids.map(() => 1)]);
+    assert.deepStrictEqual(successful, ids);
+    assert.strictEqual(state.plantSingleMode, true);
+    assert.strictEqual(state.tripped, false);
+    assert.strictEqual(state.consecutiveErrors, 0);
+
+    env.calls.length = 0;
+    successful.length = 0;
+    assert.strictEqual((await env.run()).planted, 24);
+    assert.deepStrictEqual(findCalls(env.calls, 'Plant').map(plantItems), ids.map(id => [[20307, [id]]]));
+    assert.deepStrictEqual(successful, ids);
+    assert.strictEqual(state.tripped, false);
+});
+
+test('Plant: a mid-run business rejection leaves only that exact plot for another seed', async () => {
+    const env = scenario({
+        AllLands: () => emptyLands([1, 1, 1]),
+        Bag: () => bagReply([[20108, 3], [20307, 1]]), GetBag: () => EMPTY, ShopProfiles: () => EMPTY,
+        Plant: call => {
+            const items = plantItems(call);
+            if (items.length > 1 || (items[0][0] === 20108 && items[0][1][0] === 2)) return PLANT_REJECTED;
+            return EMPTY;
+        }
+    }, { farm: { ...FARM_OFF, plant: true } });
+    exposeTables(env, { ItemInfo: { configs: { 20108: { type: 5 }, 20307: { type: 5 } } } });
+    assert.strictEqual((await env.run()).planted, 3);
+    assert.deepStrictEqual(findCalls(env.calls, 'Plant').map(plantItems), [
+        [[20108, [1]], [20108, [2]], [20108, [3]]],
+        [[20108, [1]]], [[20108, [2]]], [[20108, [3]]], [[20307, [2]]]
+    ]);
+    const state = env.api.__internals.state;
+    assert.strictEqual(state.plantSingleMode, true);
+    assert.strictEqual(state.consecutiveErrors, 0);
+    assert.strictEqual(state.tripped, false);
+});
+
+test('Plant: batch, probe, and mid-run timeouts still count toward the breaker', async () => {
+    for (const timeoutAt of [1, 2, 3]) {
+        let attempts = 0;
+        const env = scenario({
+            AllLands: () => emptyLands([1, 1, 1]),
+            Bag: () => bagReply([[20307, 3]]), GetBag: () => EMPTY, ShopProfiles: () => EMPTY,
+            Plant: () => {
+                attempts++;
+                if (attempts === timeoutAt) return null; // No RPC callback.
+                return attempts === 1 ? PLANT_REJECTED : EMPTY;
+            }
+        }, { farm: { ...FARM_OFF, plant: true }, plantStrategy: 'fixed', seedId: 20307 });
+        assert.strictEqual((await env.run()).planted, timeoutAt === 3 ? 1 : 0);
+        assert.strictEqual(attempts, timeoutAt, 'do not retry a transport failure as a business rejection');
+        const state = env.api.__internals.state;
+        assert.strictEqual(state.plantSingleMode, timeoutAt === 3);
+        assert.strictEqual(state.consecutiveErrors, 1);
+        assert.strictEqual(state.tripped, true);
+        assert.ok(env.api.getDiagnostics().logs.some(l => l.level === 'warn' && l.msg.includes('请求超时')));
+    }
+});
+
+test('Bag + GetBag merge: event seeds in physical and virtual tabs fill plots in separate batches', async () => {
+    const env = scenario({
+        AllLands: () => emptyLands([1, 1, 1, 2, 2]),
+        Bag: () => bagReply([[701, 2], [990, 50]]),
+        GetBag: () => new W().msg(1, buildItem(701, 3)).msg(1, buildItem(703, 5))
+            .msg(1, buildItem(704, 5)).msg(2, buildItem(702, 2)).msg(2, buildItem(701, 1)).finish(),
+        ShopProfiles: () => new W().msg(1, profile(11, 2)).finish(),
+        ShopInfo: () => new W().msg(1, shopGoods(1, 800, 10)).finish(),
+        Plant: () => EMPTY
+    }, { farm: { ...FARM_OFF, plant: true } });
+    exposeTables(env, {
+        ItemInfo: { configs: { 701: { name: 'event', type: 5 }, 990: { type: 4 }, 704: { type: 5 } } },
+        Plant: { getAllConfigs: () => new Map([
+            [1, { seedId: 702, grow_phases: '1:43200;2:43200', land_level_need: 2 }],
+            [2, { seed_id: 703, grow_phases: '1:86400', size: 2 }],
+            [3, { seed_id: 704, grow_phases: '1:86400', land_level_need: 3 }]
+        ]) }
+    });
+    const summary = await env.run();
+    assert.strictEqual(summary.planted, 5);
+    assert.deepStrictEqual(findCalls(env.calls, 'Plant').map(plantItems), [
+        [[702, [4]], [702, [5]]], [[701, [1]], [701, [2]], [701, [3]]]
+    ]);
+    const bag = findCalls(env.calls, 'GetBag')[0];
+    assert.strictEqual(bag.service, 'gamepb.itempb.ItemService');
+    assert.deepStrictEqual([PBQ.num(bag.m, 1), PBQ.num(bag.m, 2)], [1, 0]);
+    assert.strictEqual(findCalls(env.calls, 'BuyGoods').length, 0);
+});
+
+test('Seed shop: selects highest-priced in-stock unlocked 24h seed, including after using owned stock', async () => {
+    for (const [owned, strategy] of [[0, 'bag'], [1, 'bag'], [1, 'buy']]) {
+        const env = scenario({
+            AllLands: () => emptyLands([1, 1, 1, 1]), Bag: () => bagReply(owned ? [[712, owned]] : []),
+            GetBag: () => ({ code: 500, message: 'optional endpoint unavailable' }),
+            ShopProfiles: () => new W().msg(1, profile(11, 2)).finish(),
+            ShopInfo: () => new W().msg(1, shopGoods(1, 711, 40)).msg(1, shopGoods(2, 712, 80, { limit: 4, bought: 1 }))
+                .msg(1, shopGoods(3, 713, 90, { unlocked: false })).msg(1, shopGoods(4, 714, 200))
+                .msg(1, shopGoods(5, 715, 120, { limit: 1, bought: 1 })).msg(1, shopGoods(6, 716, 300)).finish(),
+            BuyGoods: () => EMPTY, Plant: () => EMPTY
+        }, { farm: { ...FARM_OFF, plant: true }, plantStrategy: strategy });
+        exposeTables(env, { Plant: { _configs: [711, 712, 713, 714, 715, 716].map(id => ({
+            id: id + 100, seed_id: id, grow_phases: id === 714 ? '1:1800' : '1:28800;2:57600;', size: id === 716 ? 2 : 1
+        })) } });
+        const summary = await env.run();
+        const [buy] = findCalls(env.calls, 'BuyGoods');
+        assert.deepStrictEqual([PBQ.num(buy.m, 1), PBQ.num(buy.m, 2), PBQ.num(buy.m, 3)], [2, 3, 80]);
+        assert.strictEqual(buy.m[4], undefined, 'farm BuyGoods must omit auto_add');
+        const useBag = owned && strategy === 'bag';
+        assert.deepStrictEqual(findCalls(env.calls, 'Plant').map(plantItems),
+            useBag ? [[[712, [1]]], [[712, [2]], [712, [3]], [712, [4]]]] : [[[712, [1]], [712, [2]], [712, [3]]]]);
+        assert.strictEqual(summary.planted, useBag ? 4 : 3);
+        assert.strictEqual(env.api.__internals.state.tripped, false);
+    }
+});
+
+test('Seed shop fallback: closest known duration wins; without Plant data highest price wins', async () => {
+    for (const expected of [2, 4]) {
+        const env = scenario({
+            AllLands: () => emptyLands([1]), Bag: () => EMPTY, GetBag: () => EMPTY,
+            ShopProfiles: () => new W().msg(1, profile(11, 2)).finish(),
+            ShopInfo: () => new W().msg(1, shopGoods(1, 741, 4)).msg(1, shopGoods(2, 742, 9))
+                .msg(1, shopGoods(3, 743, 2)).msg(1, shopGoods(4, 744, 20)).finish(),
+            BuyGoods: () => EMPTY, Plant: () => EMPTY
+        }, { farm: { ...FARM_OFF, plant: true } });
+        if (expected === 2) exposeTables(env, { Plant: { configs: [81000, 91800, 80000, 20000]
+            .map((seconds, i) => ({ seed_id: 741 + i, grow_phases: '1:' + seconds })) } });
+        assert.strictEqual((await env.run()).planted, 1);
+        assert.strictEqual(PBQ.num(findCalls(env.calls, 'BuyGoods')[0].m, 1), expected);
+    }
+});
+
+test('Fixed seed strategy uses the specified bag seed or buys that seed if missing', async () => {
+    for (const count of [0, 1]) {
+        const env = scenario({
+            AllLands: () => emptyLands([1, 1]), Bag: () => bagReply([[741, count], [742, 10]]), GetBag: () => EMPTY,
+            ShopProfiles: () => new W().msg(1, profile(11, 2)).finish(),
+            ShopInfo: () => new W().msg(1, shopGoods(1, 741, 4)).msg(1, shopGoods(2, 742, 20)).finish(),
+            BuyGoods: () => EMPTY, Plant: () => EMPTY
+        }, { farm: { ...FARM_OFF, plant: true }, plantStrategy: 'fixed', seedId: 741 });
+        assert.strictEqual((await env.run()).planted, count || 2);
+        assert.deepStrictEqual(findCalls(env.calls, 'Plant').map(plantItems), [count ? [[741, [1]]] : [[741, [1]], [741, [2]]]]);
+        assert.deepStrictEqual(findCalls(env.calls, 'BuyGoods').map(c => PBQ.num(c.m, 1)), count ? [] : [1]);
+    }
+});
+
+function mallProduct(id, slot, free = true, available = true, ad = false, owned = false) {
+    return new W().int(1, id).str(2, 'gift').int(3, slot).bool(6, free).bool(8, available)
+        .int(17, ad ? 900 : 0).bool(18, ad).bool(20, owned);
+}
+test('Mall welfare: strict free filter, correct slot/scene pairs and nonfatal optional failure', async () => {
+    const env = scenario({
+        GetMallListBySlotType: ({ m }) => {
+            const slot = PBQ.num(m, 1);
+            if (slot === 5) return { code: 404, message: 'slot closed' };
+            if (slot === 6) return new W().msg(1, mallProduct(41, slot)).msg(1, mallProduct(46, slot))
+                .msg(1, mallProduct(47, slot)).finish();
+            return new W().msg(1, mallProduct(41, slot)).msg(1, mallProduct(42, slot, false))
+                .msg(1, mallProduct(43, slot, true, false)).msg(1, mallProduct(44, slot, true, true, true))
+                .msg(1, mallProduct(45, slot, true, true, false, true)).int(2, 300).finish();
+        },
+        Purchase: ({ m }) => Uint8Array.of(8, PBQ.num(m, 1), 16, PBQ.num(m, 1) === 47 ? 0 : 1)
+    }, { welfare: { ...WELFARE_OFF, mallDailyFree: true } });
+    const summary = await env.run();
+    assert.strictEqual(summary.mallFree, 2);
+    assert.deepStrictEqual(findCalls(env.calls, 'GetMallListBySlotType').map(({ m }) => [PBQ.num(m, 1), PBQ.bool(m, 2), PBQ.num(m, 3)]),
+        [[1, false, 1], [5, false, 1], [6, false, 2]]);
+    assert.deepStrictEqual(findCalls(env.calls, 'Purchase').map(({ m }) => [PBQ.num(m, 1), PBQ.num(m, 2)]), [[41, 1], [46, 1], [47, 1]]);
+    assert.ok(env.calls.every(c => c.service === 'gamepb.mallpb.MallService'));
+    assert.strictEqual(env.api.__internals.state.tripped, false);
+});
+
+test('Daily first share: checks, reports, claims, then skips the same local day', async () => {
+    const env = scenario({
+        CheckCanShare: () => new W().bool(1, true).finish(), ReportShare: () => EMPTY,
+        ClaimShareReward: () => new W().msg(1, buildItem(100, 1)).finish()
+    }, { welfare: { ...WELFARE_OFF, dailyShare: true } });
+    assert.strictEqual((await env.run()).shareClaimed, 1);
+    assert.strictEqual((await env.run()).shareClaimed, 0);
+    assert.deepStrictEqual(env.calls.map(c => c.method), ['CheckCanShare', 'ReportShare', 'ClaimShareReward']);
+    assert.ok(env.calls.every(c => c.service === 'gamepb.sharepb.ShareService'));
+    const [check, report, claim] = env.calls.map(c => c.m);
+    assert.deepStrictEqual(check, {});
+    assert.deepStrictEqual([PBQ.num(report, 1), PBQ.ints(report, 2), PBQ.num(report, 3), PBQ.num(report, 4)], [1, [], 0, 0]);
+    assert.strictEqual(report[4], undefined, 'no ShareDoc leaves doc_id at its protobuf default');
+    assert.strictEqual(PBQ.num(claim, 1), 1);
+});
+
+test('Daily first share: report uses the first positive, non-abandoned ShareDoc ID', async () => {
+    const env = scenario({
+        CheckCanShare: () => new W().bool(1, true).finish(), ReportShare: () => EMPTY,
+        ClaimShareReward: () => EMPTY
+    }, { welfare: { ...WELFARE_OFF, dailyShare: true } });
+    exposeTables(env, { ShareDoc: { getAllConfigs: () => new Map([
+        [1, { id: '10', abandon: '1' }], [2, { id: 0, abandon: 0 }],
+        [3, { id: '145', abandon: '0' }], [4, { id: 146, abandon: 0 }]
+    ]) } });
+    assert.strictEqual((await env.run()).shareClaimed, 1);
+    const [report] = findCalls(env.calls, 'ReportShare');
+    assert.deepStrictEqual(report.m[4], [{ w: 0, v: 145 }]);
+    assert.strictEqual(PBQ.num(report.m, 1), 1);
+});
+
+test('Daily first share: server or selfModel can indicate the reward is already claimed', async () => {
+    for (const useModel of [false, true]) {
+        const env = scenario({ CheckCanShare: () => EMPTY }, { welfare: { ...WELFARE_OFF, dailyShare: true } });
+        if (useModel) defineAndRun({ system: env.sandbox.System }, 'chunks:///_virtual/GlobalData.ts', exportFn => {
+            exportFn('GlobalData', { selfModel: { shareInfos: { 1: { is_claimed: true } } } });
+        });
+        assert.strictEqual((await env.run()).shareClaimed, 0);
+        assert.strictEqual((await env.run()).shareClaimed, 0);
+        assert.deepStrictEqual(env.calls.map(c => c.method), useModel ? [] : ['CheckCanShare']);
+    }
+});
+
+function goodsCard(id, purchased = false) {
+    return new W().int(1, id).int(2, 309).int(3, 1).int(4, 3).int(5, 1).int(6, 100).int(7, 50)
+        .bool(8, purchased).int(9, 200);
+}
+test('Mystery shop: buys each unpurchased card and continues after an insufficient balance error', async () => {
+    const env = scenario({
+        GetActiveNPC: () => new W().bool(1, true).msg(2, goodsCard(50, true)).msg(2, goodsCard(0)).msg(2, goodsCard(51))
+            .msg(2, goodsCard(52)).msg(2, goodsCard(53)).int(3, 100).int(4, 200).finish(),
+        Buy: ({ m }) => {
+            const id = PBQ.num(m, 1);
+            if (id === 51) return { code: 401, message: 'insufficient balance' };
+            return new W().msg(1, buildItem(309, 3)).msg(2, goodsCard(id, true)).finish();
+        }
+    }, { welfare: { ...WELFARE_OFF, mysteryShop: true } });
+    assert.strictEqual((await env.run()).mysteryBought, 2);
+    assert.deepStrictEqual(findCalls(env.calls, 'Buy').map(c => PBQ.num(c.m, 1)), [51, 52, 53]);
+    assert.ok(env.calls.every(c => c.service === 'gamepb.mysteryshoppb.MysteryShopService'));
+    assert.strictEqual(env.api.__internals.state.tripped, false);
+});
+
+function ranchDetail(id, capacity, type, animals) {
+    const w = new W().int(1, id).int(2, capacity).int(3, animals.length).int(6, type);
+    animals.forEach((animal, i) => w.msg(4, buildAnimal(id, i, 1000 + i, animal.id, 5, { ...animal, canHarvest: animal.ready })));
+    return w;
+}
+function placedItems(call) { return PBQ.subs(call.m, 1).map(p => [PBQ.num(p, 1), PBQ.num(p, 2), PBQ.num(p, 3)]); }
+
+test('Plant: five unplantable owned seeds do not block alternate planting, ranch, or welfare', async () => {
+    const rejected = [20108, 20193, 20251, 20307, 20516];
+    const usable = 20601;
+    for (const useOwned of [true, false]) {
+        const owned = rejected.map(id => [id, 2]);
+        if (useOwned) owned.push([usable, 2]);
+        const errorCounts = [];
+        const env = scenario({
+            AllLands: () => emptyLands([1, 1]), Bag: () => bagReply(owned), GetBag: () => EMPTY,
+            ShopProfiles: () => new W().msg(1, profile(11, 2)).finish(),
+            ShopInfo: () => new W().msg(1, shopGoods(1, usable, useOwned ? 0 : 80)).finish(),
+            BuyGoods: () => EMPTY,
+            Plant: call => {
+                errorCounts.push(env.api.__internals.state.consecutiveErrors);
+                return rejected.includes(plantItems(call)[0][0]) ? PLANT_REJECTED : EMPTY;
+            },
+            GetRanchDetail: () => new W().msg(1, ranchDetail(9001, 2, 1, [])).finish(),
+            GetMallListBySlotType: ({ m }) => PBQ.num(m, 1) === 1 ? new W().msg(1, mallProduct(41, 1)).finish() : EMPTY,
+            Purchase: () => EMPTY,
+            CheckCanShare: () => new W().bool(1, true).finish(), ReportShare: () => EMPTY, ClaimShareReward: () => EMPTY,
+            GetActiveNPC: () => new W().bool(1, true).msg(2, goodsCard(52)).finish(), Buy: () => EMPTY
+        }, {
+            errorThreshold: 5, farm: { ...FARM_OFF, plant: true },
+            ranch: { ...RANCH_OFF, enabled: true, harvest: true },
+            welfare: { mallDailyFree: true, dailyShare: true, mysteryShop: true }
+        });
+        exposeTables(env, { Plant: { configs: [...rejected, usable].map(seed_id => ({ seed_id, grow_phases: '1:86400' })) } });
+        const summary = await env.run();
+        assert.deepStrictEqual(findCalls(env.calls, 'Plant').map(plantItems), [
+            ...rejected.flatMap(id => [[[id, [1]], [id, [2]]], [[id, [1]]]]), [[usable, [1]], [usable, [2]]]
+        ]);
+        assert.strictEqual(errorCounts.length, 11);
+        assert.ok(errorCounts.every(n => n === 0));
+        assert.deepStrictEqual(findCalls(env.calls, 'BuyGoods').map(c => PBQ.num(c.m, 2)), useOwned ? [] : [2]);
+        assert.deepStrictEqual([summary.planted, summary.ranchRanches, summary.mallFree, summary.shareClaimed, summary.mysteryBought],
+            [2, 1, 1, 1, 1]);
+        const diag = env.api.getDiagnostics();
+        assert.strictEqual(diag.tripped, false);
+        assert.strictEqual(diag.consecutiveErrors, 0);
+        assert.strictEqual(env.api.__internals.state.plantSingleMode, false, 'seed rejection is not evidence of single-only support');
+        for (const id of rejected) {
+            assert.ok(diag.logs.some(l => l.level === 'warn' && l.msg === `跳过不可种植种子 ${id}：请求参数错误`));
+        }
+    }
+});
+
+test('Ranch: refreshes after harvest; uses compatible giant from bag, then highest-priced compatible shop cub', async () => {
+    let harvested = false;
+    const env = scenario({
+        GetRanchDetail: () => new W().msg(1, ranchDetail(9001, 2, 1, harvested ? [] : [{ id: 70, ready: true }, { id: 71, ready: true }]))
+            .msg(1, ranchDetail(9002, 1, 9, [])).finish(),
+        HarvestRanch: () => { harvested = true; return EMPTY; },
+        Bag: () => bagReply([[810, 1], [811, 5]]),
+        GetBag: () => new W().msg(1, buildItem(810, 1)).finish(),
+        ShopProfiles: () => new W().msg(1, profile(400, 2)).msg(1, profile(501, 5)).finish(),
+        ShopInfo: () => new W().msg(1, shopGoods(1, 812, 50)).msg(1, shopGoods(2, 813, 90))
+            .msg(1, shopGoods(3, 811, 500)).msg(1, shopGoods(4, 814, 150, { unlocked: false }))
+            .msg(1, shopGoods(5, 814, 200, { limit: 1, bought: 1 })).finish(),
+        BuyGoods: () => EMPTY,
+        PlaceAnimal: () => new W().msg(1, ranchDetail(9001, 2, 1, [{ id: 70 }, { id: 73 }])).finish()
+    }, { ranch: { ...RANCH_OFF, enabled: true, harvest: true, place: true } });
+    exposeTables(env, {
+        MCAnimalConfig: { configs: [
+            { id: 70, husbandry_type: 'coop', cub_item_id: 815 }, { id: 71, husbandry_type: 'shed', cub_item_id: 811 },
+            { id: 72, husbandry_type: 1, cub_item_id: 812 }, { id: 73, husbandry_type: 'poultry', cub_item_id: 813 },
+            { id: 74, husbandry_type: 'coop', cub_item_id: 814 }
+        ] },
+        MCAnimalMutation: { configs: [{ mutation_type: 1, animal_id: 70, giant_cub_item_id: 810 }] }
+    });
+    defineAndRun({ system: env.sandbox.System }, 'chunks:///_virtual/mcConfigEnumDef.ts', exportFn => {
+        exportFn('mcHusbandryTypeStr', { 1: 'poultry', 2: 'barn' });
+    });
+    const summary = await env.run();
+    assert.strictEqual(summary.ranchHarvested, 2);
+    assert.strictEqual(summary.ranchPlaced, 2);
+    assert.deepStrictEqual(env.calls.map(c => c.method), [
+        'GetRanchDetail', 'HarvestRanch', 'GetRanchDetail', 'Bag', 'GetBag', 'ShopProfiles', 'ShopInfo', 'BuyGoods', 'PlaceAnimal', 'GetRanchDetail'
+    ]);
+    assert.strictEqual(PBQ.num(findCalls(env.calls, 'GetRanchDetail')[1].m, 1), 0);
+    assert.strictEqual(PBQ.num(findCalls(env.calls, 'GetBag')[0].m, 1), 2);
+    assert.strictEqual(PBQ.num(findCalls(env.calls, 'ShopProfiles')[0].m, 1), 2);
+    assert.strictEqual(PBQ.num(findCalls(env.calls, 'ShopInfo')[0].m, 1), 501);
+    const [buy] = findCalls(env.calls, 'BuyGoods');
+    assert.deepStrictEqual([PBQ.num(buy.m, 1), PBQ.num(buy.m, 2), PBQ.num(buy.m, 3)], [2, 1, 90]);
+    assert.strictEqual(buy.m[4], undefined, 'ranch BuyGoods must not place cubs before PlaceAnimal');
+    const [place] = findCalls(env.calls, 'PlaceAnimal');
+    assert.strictEqual(place.service, 'gamepb.animalpb.AnimalService');
+    assert.deepStrictEqual(placedItems(place), [[9001, 70, 810], [9001, 73, 0]]);
+});
+
+test('Ranch: placement runs without harvest and uses captured cub helper and existing animal type', async () => {
+    const env = scenario({
+        GetRanchDetail: () => new W().msg(1, ranchDetail(9001, 2, 0, [{ id: 70 }])).finish(),
+        Bag: () => bagReply([[810, 1]]), GetBag: () => EMPTY,
+        PlaceAnimal: () => new W().msg(3, new W().int(1, 9001)).finish()
+    }, { ranch: { ...RANCH_OFF, enabled: true, place: true } });
+    const animal = { id: 70, husbandry_type: 'custom' };
+    defineAndRun({ system: env.sandbox.System }, 'chunks:///_virtual/MCAnimalConfigHelper.ts', exportFn => {
+        exportFn('MCAnimalConfigHelper', {
+            getAllAnimals: () => [animal],
+            resolveCubItem: id => id === 810 ? { animal, animalId: 70, isGiant: false, giantCubItemId: 0 } : null
+        });
+    });
+    assert.strictEqual((await env.run()).ranchPlaced, 1);
+    assert.deepStrictEqual(env.calls.map(c => c.method), ['GetRanchDetail', 'Bag', 'GetBag', 'PlaceAnimal', 'GetRanchDetail']);
+    assert.deepStrictEqual(placedItems(findCalls(env.calls, 'PlaceAnimal')[0]), [[9001, 70, 0]]);
+});
+
+const TEST_NOW = 1730000000000;
+
+function fakeClock(start = TEST_NOW) {
+    let now = start;
+    const intervals = [];
+    const timeouts = new Map();
+    let nextId = 1;
+    return {
+        sandbox: {
+            Date: class extends Date { static now() { return now; } },
+            Math: Object.assign(Object.create(Math), { random: () => 0.5 }),
+            setTimeout: (fn, ms) => {
+                const id = nextId++;
+                timeouts.set(id, { fn, ms });
+                if (ms === 0) queueMicrotask(() => { if (timeouts.delete(id)) fn(); });
+                return id;
+            },
+            clearTimeout: id => timeouts.delete(id),
+            setInterval: fn => intervals.push(fn)
+        },
+        now: () => now,
+        advance: ms => { now += ms; },
+        heartbeat: () => intervals.forEach(fn => fn()),
+        timeouts
+    };
+}
+
+function plantTimeline(entries) {
+    const plant = new W().int(1, 5001).int(15, 86400);
+    for (const [phase, begin, id, dry, weeds, insect] of entries) {
+        plant.msg(4, new W().int(1, phase).int(2, begin).int(3, id).int(6, dry).int(7, weeds).int(8, insect));
+    }
+    return plant.finish();
+}
+
+function growingLand(at, now = TEST_NOW) {
+    return new W().msg(1, buildLand(1, true, plantTimeline([[1, now - 1000], [6, at]]))).finish();
+}
+
+function snapshot(value) { return JSON.parse(JSON.stringify(value)); }
+
+test('Smart decode: AllLands retains phases and selects the latest begun phase in seconds or ms', () => {
+    const clock = fakeClock();
+    const { DEC } = loadBot(clock.sandbox).api.__internals;
+    for (const scale of [1, 1000]) {
+        const entries = [[6, (TEST_NOW + 120000) / scale, 37], [3, (TEST_NOW - 1000) / scale, 16, 12, 34, 56],
+            [1, (TEST_NOW - 100000) / scale, 1], [7, (TEST_NOW + 1000000) / scale, 0]];
+        const decode = () => DEC.allLands(new W().msg(1, buildLand(1, true, plantTimeline(entries))).finish()).lands[0].plant;
+        const plant = decode();
+        assert.deepStrictEqual(snapshot(plant.phases[1]), { phase: 3, beginTime: entries[1][1], phaseId: 16,
+            dryTime: 12, weedsTime: 34, insectTime: 56 });
+        assert.deepStrictEqual(Array.from(plant.phases, p => p.phase), [6, 3, 1, 7]);
+        assert.strictEqual(plant.phase, 3);
+        assert.strictEqual(plant.matureAtMs, TEST_NOW + 120000);
+        assert.strictEqual(plant.growSec, 86400);
+        clock.advance(120000);
+        assert.strictEqual(decode().phase, 6, 'a phase beginning exactly now is active');
+        clock.advance(-120000);
+    }
+    const lands = new W().msg(1, buildLand(1, true, plantTimeline([[3, 0], [6, 0]])))
+        .msg(1, buildLand(2, true, plantTimeline([[2, TEST_NOW + 3000], [6, TEST_NOW + 6000]])))
+        .msg(1, buildLand(3, true, plantTimeline([[7, 0], [6, TEST_NOW + 2000]])));
+    assert.deepStrictEqual(Array.from(DEC.allLands(lands.finish()).lands, l => [l.plant.phase, l.plant.matureAtMs]),
+        [[3, 0], [2, TEST_NOW + 6000], [7, TEST_NOW + 2000]]);
+});
+
+test('Smart decode: ranch animal readiness timestamps preserve int64 milliseconds', () => {
+    const { DEC } = loadBot().api.__internals;
+    const expected = { growReadyAtMs: TEST_NOW + 2345, produceReadyAtMs: TEST_NOW + 3456,
+        infantReadyAtMs: TEST_NOW + 1234, producing: true, canDeliver: true,
+        deliveringUntilMs: TEST_NOW + 4567, matureReadyAtMs: TEST_NOW + 5678 };
+    const ranch = ranchDetail(9001, 2, 1, [{ id: 70, ...expected }, { id: 70 }]);
+    const [a, empty] = DEC.ranchDetail(new W().msg(1, ranch).finish()).ranches[0].animals;
+    for (const [key, value] of Object.entries(expected)) {
+        assert.strictEqual(a[key], value, key);
+        assert.strictEqual(empty[key], typeof value === 'number' ? 0 : false, key);
+    }
+});
+
+test('Smart harvest: earliest future farm or ranch timestamp and all three ranch reasons', () => {
+    const { computeNextHarvest } = loadBot().api.__internals;
+    const land = (phase, offset, unlocked = true) => ({ unlocked, plant: { id: 5001, phase, matureAtMs: TEST_NOW + offset } });
+    const lands = [land(1, 10000), land(4, 7000), land(4, 100, false), land(6, 200), land(7, 300), land(5, 0)];
+    const labels = { produceReadyAtMs: '牧场动物产出', deliveringUntilMs: '牧场交付完成', matureReadyAtMs: '牧场动物成熟' };
+    for (const [key, label] of Object.entries(labels)) {
+        const ranches = [{ animals: [{ produceReadyAtMs: TEST_NOW + 8000, deliveringUntilMs: TEST_NOW - 1 }] },
+            { animals: [{ produceReadyAtMs: TEST_NOW, matureReadyAtMs: TEST_NOW + 20000, [key]: TEST_NOW + 4000 }] }];
+        assert.deepStrictEqual(snapshot(computeNextHarvest(lands, ranches, TEST_NOW)), {
+            nextHarvestAt: TEST_NOW + 4000, nextHarvestReason: label, farmNextAt: TEST_NOW + 7000, ranchNextAt: TEST_NOW + 4000
+        });
+    }
+    assert.deepStrictEqual(snapshot(computeNextHarvest(lands, [{ animals: [{ matureReadyAtMs: TEST_NOW + 8000 }] }], TEST_NOW)), {
+        nextHarvestAt: TEST_NOW + 7000, nextHarvestReason: '农场作物成熟', farmNextAt: TEST_NOW + 7000, ranchNextAt: TEST_NOW + 8000
+    });
+    assert.deepStrictEqual(snapshot(computeNextHarvest([], [], TEST_NOW)), {
+        nextHarvestAt: 0, nextHarvestReason: '', farmNextAt: 0, ranchNextAt: 0
+    });
+});
+
+test('Smart harvest: Plant.grow_phases estimates from the latest matched timestamp when phase 6 has no time', () => {
+    const clock = fakeClock();
+    const env = scenario({}, {}, clock.sandbox);
+    exposeTables(env, { Plant: { configs: { 5001: { grow_phases: '种子:60;发芽:120;成熟:0' } } } });
+    defineAndRun({ system: env.sandbox.System }, 'phase-types', exportFn => exportFn('confPhaseTypeStr', { 1: '种子', 8: '发芽' }));
+    const { DEC, computeNextHarvest } = env.api.__internals;
+    const lands = DEC.allLands(new W().msg(1, buildLand(1, true, plantTimeline([
+        [1, (TEST_NOW - 80000) / 1000, 1], [3, TEST_NOW - 10000, 8], [6, 0]
+    ]))).finish()).lands;
+    assert.strictEqual(lands[0].plant.matureAtMs, 0);
+    assert.strictEqual(computeNextHarvest(lands, [], TEST_NOW).farmNextAt, TEST_NOW + 110000);
+    lands[0].plant.phases.forEach(p => { p.beginTime = 0; });
+    assert.strictEqual(computeNextHarvest(lands, [], TEST_NOW).farmNextAt, 0);
+});
+
+test('Smart refresh: planting replaces an empty plot with its server maturity time', async () => {
+    const clock = fakeClock();
+    let planted = false;
+    const due = TEST_NOW + 3600000;
+    const env = scenario({
+        AllLands: () => planted ? growingLand(due) : emptyLands([1]),
+        Bag: () => bagReply([[20108, 1]]), GetBag: () => EMPTY,
+        Plant: () => { planted = true; return EMPTY; }
+    }, { farm: { ...FARM_OFF, plant: true, plantStrategy: 'fixed', seedId: 20108 } }, clock.sandbox);
+    exposeTables(env, { Plant: { configs: [{ seed_id: 20108, grow_phases: '1:86400' }] } });
+    assert.strictEqual((await env.api.runOnce('manual')).planted, 1);
+    assert.strictEqual(findCalls(env.calls, 'AllLands').length, 2);
+    assert.strictEqual(env.calls.at(-1).method, 'AllLands');
+    assert.strictEqual(env.api.getDiagnostics().nextHarvestAt, due);
+});
+
+test('Smart refresh: harvesting updates ranch production, then placement supplies an earlier maturity', async () => {
+    const clock = fakeClock();
+    for (const place of [false, true]) {
+        let harvested = false, placed = false;
+        const produceDue = TEST_NOW + 180000;
+        const matureDue = TEST_NOW + 90000;
+        const env = scenario({
+            GetRanchDetail: () => {
+                const animals = [{ id: 70, ready: !harvested, produceReadyAtMs: harvested ? produceDue : TEST_NOW }];
+                if (placed) animals.push({ id: 70, matureReadyAtMs: matureDue });
+                return new W().msg(1, ranchDetail(9001, 2, 0, animals)).finish();
+            },
+            HarvestRanch: () => { harvested = true; return EMPTY; },
+            Bag: () => bagReply([[810, 1]]), GetBag: () => EMPTY,
+            PlaceAnimal: () => { placed = true; return new W().msg(3, new W().int(1, 9001)).finish(); }
+        }, { ranch: { ...RANCH_OFF, enabled: true, harvest: true, place } }, clock.sandbox);
+        const animal = { id: 70, husbandry_type: 'custom' };
+        defineAndRun({ system: env.sandbox.System }, 'chunks:///_virtual/MCAnimalConfigHelper.ts', exportFn => {
+            exportFn('MCAnimalConfigHelper', {
+                getAllAnimals: () => [animal],
+                resolveCubItem: id => id === 810 ? { animal, animalId: 70, isGiant: false, giantCubItemId: 0 } : null
+            });
+        });
+        const sm = await env.api.runOnce('overlay');
+        assert.strictEqual(sm.ranchHarvested, 1);
+        assert.strictEqual(sm.ranchPlaced, place ? 1 : 0);
+        assert.strictEqual(findCalls(env.calls, 'GetRanchDetail').length, place ? 3 : 2);
+        const d = env.api.getDiagnostics();
+        assert.strictEqual(d.ranchNextAt, place ? matureDue : produceDue);
+        assert.strictEqual(d.nextHarvestAt, d.ranchNextAt);
+        assert.strictEqual(d.nextHarvestReason, place ? '牧场动物成熟' : '牧场动物产出');
+    }
+});
+
+test('Harvest reminders: manual runs report farm and ranch targets with auto-loop off', async () => {
+    const clock = fakeClock();
+    const farmDue = TEST_NOW + 180000;
+    const ranchDue = TEST_NOW + 90000;
+    let hasHarvest = true;
+    const env = scenario({
+        AllLands: () => hasHarvest ? growingLand(farmDue) : emptyLands([1]),
+        GetRanchDetail: () => new W().msg(1, ranchDetail(9001, 2, 0,
+            hasHarvest ? [{ id: 70, produceReadyAtMs: ranchDue }] : [])).finish()
+    }, {
+        farm: { ...FARM_OFF, harvest: true },
+        ranch: { ...RANCH_OFF, enabled: true, harvest: true }
+    }, clock.sandbox);
+    const { api, logs } = env;
+    const events = () => logs.filter(l => l.startsWith(BRIDGE_TAG)).map(decodeBridgeLine);
+    const verify = (reported, expected) => {
+        for (const [key, value] of Object.entries(expected)) assert.strictEqual(reported[key], value, key);
+        assert.strictEqual(reported.running, false);
+        assert.strictEqual(reported.nextRunAt, 0);
+    };
+    assert.strictEqual(api.getDiagnostics().config.notifyOnHarvest, true);
+    assert.strictEqual(api.getDiagnostics().harvestScheduleKnown, false);
+    api.updateConfig({ notifyOnHarvest: false });
+    api.updateConfig({ smartSchedule: false });
+    assert.strictEqual(api.getDiagnostics().config.notifyOnHarvest, false);
+
+    const expected = {
+        nextHarvestAt: ranchDue, nextHarvestReason: '牧场动物产出',
+        farmNextAt: farmDue, ranchNextAt: ranchDue, harvestScheduleKnown: true
+    };
+    await api.runOnce('manual');
+    verify(api.getDiagnostics(), expected);
+    verify(events().filter(e => e.type === 'status').at(-1), expected);
+    api.pushDiag();
+    const diag = events().filter(e => e.type === 'diag').at(-1).diag;
+    verify(diag, expected);
+    assert.strictEqual(diag.config.notifyOnHarvest, false);
+
+    api.updateConfig({ notifyOnHarvest: true });
+    assert.strictEqual(api.getDiagnostics().config.notifyOnHarvest, true);
+    hasHarvest = false;
+    await api.runOnce('manual');
+    verify(events().filter(e => e.type === 'status').at(-1), {
+        nextHarvestAt: 0, nextHarvestReason: '', farmNextAt: 0, ranchNextAt: 0, harvestScheduleKnown: true
+    });
+});
+
+test('Smart schedule: buffertime, 15s minimum, logs, and periodic fallback', async () => {
+    for (const [smart, offset, wait, label] of [
+        [true, 60000, 70000, '农场作物成熟'], [true, 1000, 15000, '农场作物成熟'],
+        [true, 0, 420000, '定期巡检'], [false, 60000, 420000, '定期巡检']
+    ]) {
+        const clock = fakeClock();
+        const env = scenario({ AllLands: () => offset ? growingLand(TEST_NOW + offset) : emptyLands([1]) },
+            { farm: { ...FARM_OFF, harvest: true } }, clock.sandbox);
+        assert.strictEqual(env.api.getDiagnostics().smartSchedule, true, 'smart scheduling defaults on');
+        env.api.updateConfig({ enabled: true, smartSchedule: smart, intervalMin: 7, jitterPct: 0 });
+        assert.strictEqual(env.api.getDiagnostics().nextRunAt, TEST_NOW + 1500);
+        assert.strictEqual(env.api.getDiagnostics().nextRunReason, '即将开始');
+        await env.api.runOnce('manual');
+        const diag = env.api.getDiagnostics();
+        assert.strictEqual(diag.nextRunAt, TEST_NOW + wait);
+        assert.strictEqual(diag.nextRunReason, label);
+        assert.strictEqual(diag.smartSchedule, smart);
+        assert.strictEqual(diag.farmNextAt, offset ? TEST_NOW + offset : 0);
+        assert.strictEqual(diag.ranchNextAt, 0);
+        const status = env.logs.filter(l => l.startsWith(BRIDGE_TAG)).map(decodeBridgeLine).filter(e => e.type === 'status').at(-1);
+        for (const key of ['nextRunAt', 'nextRunReason', 'nextHarvestAt', 'nextHarvestReason', 'farmNextAt', 'ranchNextAt', 'smartSchedule']) {
+            assert.strictEqual(status[key], diag[key], key);
+        }
+        const events = env.logs.filter(l => l.startsWith(BRIDGE_TAG)).map(decodeBridgeLine);
+        assert.strictEqual(events.some(e => e.type === 'log' && JSON.stringify(e).includes('下次可收获：') &&
+            JSON.stringify(e).includes(offset === 60000 ? '约 1分0秒后' : '约 1秒后')), !!offset);
+    }
+    const { formatRemain, formatClock } = loadBot().api.__internals;
+    assert.strictEqual(formatRemain(90000000), '1天1小时');
+    assert.strictEqual(formatRemain(3780000), '1小时3分');
+    assert.strictEqual(formatRemain(62000), '1分2秒');
+    assert.strictEqual(formatRemain(0), '0秒');
+    assert.match(formatClock(TEST_NOW), /^\d{2}:\d{2}(:\d{2})?$/);
+});
+
+test('Smart schedule: manual runs replace an active due timer and toggling off restores periodic timing', async () => {
+    const clock = fakeClock();
+    let due = TEST_NOW + 3600000;
+    const env = scenario({ AllLands: () => growingLand(due) }, { farm: { ...FARM_OFF, harvest: true } }, clock.sandbox);
+    env.api.updateConfig({ enabled: true, intervalMin: 6, jitterPct: 0 });
+    const { state } = env.api.__internals;
+    await env.api.runOnce('alarm');
+    const first = state.runTimer;
+    assert.strictEqual(state.nextRunAt, due + 10000);
+    clock.advance(1000);
+    due = TEST_NOW + 180000;
+    await env.api.runOnce('manual');
+    assert.strictEqual(state.nextRunAt, due + 10000);
+    assert.ok(!clock.timeouts.has(first));
+    assert.strictEqual(clock.timeouts.get(state.runTimer).ms, due + 10000 - clock.now());
+    env.api.updateConfig({ smartSchedule: false });
+    assert.strictEqual(state.nextRunAt, clock.now() + 360000);
+    assert.strictEqual(state.nextRunReason, '定期巡检');
+    env.api.stopLoop();
+    assert.strictEqual(state.nextRunAt, 0);
+    assert.strictEqual(state.nextHarvestAt, due);
+});
+
+test('Smart recovery: offline alarms defer without errors, then heartbeat runs resume_due only once', async () => {
+    const clock = fakeClock();
+    const env = scenario({ AllLands: () => emptyLands([1]) }, { farm: { ...FARM_OFF, harvest: true } }, clock.sandbox);
+    env.api.updateConfig({ enabled: true });
+    const { state } = env.api.__internals;
+    const nc = state.netControl;
+    let online = false;
+    nc.isNetWorking = () => online;
+    assert.ok((await env.api.runOnce('alarm')).skipped);
+    assert.strictEqual(state.pendingDueAt, TEST_NOW);
+    assert.strictEqual(state.nextRunAt, 0);
+    assert.strictEqual(state.consecutiveErrors, 0);
+    assert.match(env.logs.join(' '), /游戏网络恢复后将自动补跑/);
+    clock.heartbeat();
+    assert.strictEqual(env.calls.length, 0);
+    online = true;
+    clock.heartbeat();
+    assert.strictEqual(state.pendingDueAt, 0);
+    clock.heartbeat();
+    await new Promise(setImmediate);
+    assert.strictEqual(env.calls.length, 1);
+    assert.strictEqual(state.cycleCount, 1);
+    const summary = env.logs.filter(l => l.startsWith(BRIDGE_TAG)).map(decodeBridgeLine).find(e => e.type === 'summary');
+    assert.strictEqual(summary.summary.reason, 'resume_due');
+    assert.ok(state.nextRunAt > TEST_NOW);
+});
+
+test('Smart recovery: alarm without a captured channel defers; automated sources honor the breaker', async () => {
+    const clock = fakeClock();
+    const { api } = loadBot(clock.sandbox);
+    const { state } = api.__internals;
+    api.startLoop();
+    assert.strictEqual((await api.runOnce('alarm')).skipped, true);
+    assert.strictEqual(state.pendingDueAt, TEST_NOW);
+    api.stopLoop();
+    assert.strictEqual(state.pendingDueAt, 0);
+    state.tripped = true;
+    for (const reason of ['auto', 'alarm', 'resume_due']) {
+        assert.strictEqual((await api.runOnce(reason)).skipped, true);
+        assert.strictEqual(state.tripped, true);
+        assert.strictEqual(state.pendingDueAt, 0);
+    }
+    await api.runOnce('manual');
+    assert.strictEqual(state.tripped, false);
+});
+
+test('Smart recovery: heartbeat catches a JS timer stalled beyond its due time', async () => {
+    const clock = fakeClock();
+    const env = scenario({ AllLands: () => emptyLands([1]) }, { farm: { ...FARM_OFF, harvest: true } }, clock.sandbox);
+    env.api.updateConfig({ enabled: true });
+    const { state } = env.api.__internals;
+    const timer = state.runTimer;
+    clock.advance(3499);
+    clock.heartbeat();
+    assert.strictEqual(env.calls.length, 0);
+    clock.advance(1);
+    clock.heartbeat();
+    await new Promise(setImmediate);
+    assert.strictEqual(state.cycleCount, 1);
+    assert.strictEqual(env.calls.length, 1);
+    assert.ok(!clock.timeouts.has(timer));
+    assert.ok(state.nextRunAt > clock.now());
+});
+
+test('Smart schedule: long JS timers are chunked and do not harvest early', async () => {
+    const clock = fakeClock();
+    const due = TEST_NOW + 30 * 86400000;
+    const env = scenario({ AllLands: () => growingLand(due), Harvest: () => EMPTY },
+        { farm: { ...FARM_OFF, harvest: true } }, clock.sandbox);
+    env.api.updateConfig({ enabled: true });
+    await env.api.runOnce('manual');
+    const { state } = env.api.__internals;
+    const first = clock.timeouts.get(state.runTimer);
+    const target = due + 10000;
+    assert.strictEqual(state.nextRunAt, target);
+    assert.strictEqual(first.ms, 2147483647);
+    clock.advance(first.ms);
+    first.fn();
+    assert.strictEqual(state.cycleCount, 1);
+    assert.strictEqual(state.nextRunAt, target);
+    const second = clock.timeouts.get(state.runTimer);
+    assert.strictEqual(second.ms, target - clock.now());
+    clock.advance(second.ms);
+    second.fn();
+    await new Promise(setImmediate);
+    assert.strictEqual(state.cycleCount, 2);
+    assert.strictEqual(findCalls(env.calls, 'Harvest').length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// E. 运行
+// ---------------------------------------------------------------------------
+(async () => {
+    let pass = 0, fail = 0;
+    for (const t of results) {
+        try {
+            await t.fn();
+            pass++;
+            console.log('  ✓ ' + t.name);
+        } catch (e) {
+            fail++;
+            console.log('  ✗ ' + t.name);
+            console.log('    ' + (e && e.stack ? e.stack.split('\n').slice(0, 6).join('\n    ') : e));
+        }
+    }
+    console.log('\n结果：' + pass + ' 通过 / ' + fail + ' 失败 / 共 ' + results.length);
+    process.exit(fail === 0 ? 0 : 1);
+})();

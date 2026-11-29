@@ -1,0 +1,320 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#F7F8F5"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="QQ 农牧场助手"
+            android:textColor="#1B5E20"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="LSPosed 模块 · QQ 9.3.75 · 《QQ经典农场》appid 1112386029"
+            android:textColor="#5F6B5C"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/statusText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="#E8F5E9"
+            android:padding="12dp"
+            android:text="正在检测模块状态…"
+            android:textColor="#1B5E20"
+            android:textSize="13sp" />
+
+        <TextView style="@style/SectionTitle" android:text="@string/harvest_notify_section" />
+
+        <Switch
+            android:id="@+id/swNotifyOnHarvest"
+            style="@style/RowSwitch"
+            android:text="@string/notify_on_harvest" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnTestNotify"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/test_harvest_notification" />
+
+            <Button
+                android:id="@+id/btnOpenFarm"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/open_qq_farm" />
+        </LinearLayout>
+
+        <!-- 巡检总控 -->
+        <TextView style="@style/SectionTitle" android:text="巡检总控" />
+
+        <Switch
+            android:id="@+id/swEnabled"
+            style="@style/RowSwitch"
+            android:text="启用自动巡检（登录游戏后自动执行）" />
+
+        <TextView
+            android:id="@+id/tvInterval"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="巡检间隔：10 分钟（±20% 随机抖动）" />
+
+        <SeekBar
+            android:id="@+id/sbInterval"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:max="57"
+            android:progress="7" />
+
+        <Switch
+            android:id="@+id/swSmartSchedule"
+            style="@style/RowSwitch"
+            android:checked="true"
+            android:text="@string/smart_schedule" />
+
+        <!-- 农场 -->
+        <TextView style="@style/SectionTitle" android:text="农场" />
+
+        <Switch
+            android:id="@+id/swHarvest"
+            style="@style/RowSwitch"
+            android:text="自动收取成熟作物（阶段 6）" />
+
+        <Switch
+            android:id="@+id/swRemoveDead"
+            style="@style/RowSwitch"
+            android:text="自动铲除枯萎作物（阶段 7）" />
+
+        <Switch
+            android:id="@+id/swCare"
+            style="@style/RowSwitch"
+            android:text="自动浇水 / 除草 / 捉虫" />
+
+        <Switch
+            android:id="@+id/swPlant"
+            style="@style/RowSwitch"
+            android:text="自动补种空地" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="种植策略：" />
+
+            <Spinner
+                android:id="@+id/spStrategy"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="指定种子物品 ID：" />
+
+            <EditText
+                android:id="@+id/etSeedId"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="例如 20101"
+                android:inputType="number"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <Switch
+            android:id="@+id/swSell"
+            style="@style/RowSwitch"
+            android:text="自动出售本次收获的果实（默认关闭）" />
+
+        <Switch
+            android:id="@+id/swFarmTask"
+            style="@style/RowSwitch"
+            android:text="自动领取农场每日任务与活跃度宝箱" />
+
+        <!-- 牧场 -->
+        <TextView style="@style/SectionTitle" android:text="牧场（25 级解锁后自动生效）" />
+
+        <Switch
+            android:id="@+id/swRanchHarvest"
+            style="@style/RowSwitch"
+            android:text="自动收获动物与货架产物" />
+
+        <Switch
+            android:id="@+id/swRanchPlace"
+            style="@style/RowSwitch"
+            android:text="自动补养（幼崽不足时购买）" />
+
+        <Switch
+            android:id="@+id/swRanchFeed"
+            style="@style/RowSwitch"
+            android:text="自动添草与喂食" />
+
+        <Switch
+            android:id="@+id/swRanchClean"
+            style="@style/RowSwitch"
+            android:text="自动清扫与抚摸" />
+
+        <Switch
+            android:id="@+id/swRanchTask"
+            style="@style/RowSwitch"
+            android:text="自动领取牧场每日任务（task_type=5）" />
+
+        <!-- 风控安全 -->
+        <TextView style="@style/SectionTitle" android:text="福利" />
+
+        <Switch
+            android:id="@+id/swMallDailyFree"
+            style="@style/RowSwitch"
+            android:text="领取商城每日免费福利" />
+
+        <Switch
+            android:id="@+id/swDailyShare"
+            style="@style/RowSwitch"
+            android:text="领取每日首次分享奖励" />
+
+        <Switch
+            android:id="@+id/swMysteryShop"
+            style="@style/RowSwitch"
+            android:text="买齐神秘商人商品（消耗游戏货币）" />
+
+        <TextView style="@style/SectionTitle" android:text="风控与安全" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="单步随机延迟 (ms)：" />
+
+            <EditText
+                android:id="@+id/etDelayMin"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:inputType="number"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text=" ~ " />
+
+            <EditText
+                android:id="@+id/etDelayMax"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:inputType="number"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="连续错误熔断次数：" />
+
+            <EditText
+                android:id="@+id/etErrorThreshold"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:inputType="number"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="说明：只操作自己的农牧场，不访问好友资源；所有请求复用游戏自身连接与加密链路。"
+            android:textColor="#5F6B5C"
+            android:textSize="12sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnSave"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="保存设置" />
+
+            <Button
+                android:id="@+id/btnReset"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="恢复默认" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvFooter"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="使用步骤：1) 在 LSPosed 中启用本模块并勾选作用域「QQ」；2) 强制停止并重启 QQ；3) 打开《QQ经典农场》；4) 游戏内左上角会出现悬浮球。"
+            android:textColor="#7A8677"
+            android:textSize="12sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:gravity="center"
+            android:text="仅供学习交流 · 请遵守游戏用户协议"
+            android:textColor="#A5ADA3"
+            android:textSize="11sp" />
+    </LinearLayout>
+</ScrollView>

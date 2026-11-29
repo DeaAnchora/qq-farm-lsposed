@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">QQ农牧场助手</string>
+
+    <string name="smart_schedule">按作物/动物成熟时间到点自动执行（推荐）</string>
+
+    <string name="harvest_notify_section">收获提醒</string>
+    <string name="notify_on_harvest">收获到期提醒通知（点击直达农场）</string>
+    <string name="test_harvest_notification">测试收获通知</string>
+    <string name="open_qq_farm">直接打开QQ农场</string>
+    <string name="test_notify_sent">测试通知已发出，点击通知即可打开农场</string>
+    <string name="notify_permission_missing">未能发送通知，请在系统设置中允许农牧场收获提醒</string>
+    <string name="open_farm_failed">无法打开QQ农场，请检查QQ是否已安装或更新</string>
+    <string name="harvest_notify_status">收获提醒：%1$s\n通知权限：%2$s\n精确闹钟：%3$s\n下次提醒：%4$s</string>
+
+    <string-array name="xposed_scope">
+        <item>com.tencent.mobileqq</item>
+    </string-array>
+
+    <string-array name="plant_strategy_entries">
+        <item>优先背包种子，不足时购买24小时种子</item>
+        <item>直接购买最贵的已解锁24小时种子</item>
+        <item>使用指定种子 ID</item>
+    </string-array>
+</resources>

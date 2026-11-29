@@ -1,0 +1,42 @@
+package io.github.deaanchora.qqfarm
+
+import android.app.AlarmManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.util.Log
+
+class HarvestAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        try {
+            when (intent.action) {
+                HarvestNotifier.ACTION_SYNC_HARVEST -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                        sentFromPackage != C.QQ_PKG
+                    ) return
+                    if (!intent.hasExtra(HarvestNotifier.EXTRA_ENABLED) ||
+                        !intent.hasExtra(HarvestNotifier.EXTRA_HARVEST_AT)
+                    ) return
+                    HarvestNotifier.handleSync(
+                        context,
+                        intent.getBooleanExtra(HarvestNotifier.EXTRA_ENABLED, false),
+                        intent.getLongExtra(HarvestNotifier.EXTRA_HARVEST_AT, 0L),
+                        intent.getStringExtra(HarvestNotifier.EXTRA_REASON).orEmpty().take(160),
+                        intent.getLongExtra(HarvestNotifier.EXTRA_FARM_NEXT_AT, 0L),
+                        intent.getLongExtra(HarvestNotifier.EXTRA_RANCH_NEXT_AT, 0L)
+                    )
+                }
+                HarvestNotifier.ACTION_FIRE_HARVEST -> {
+                    if (!HarvestNotifier.isOwnAlarm(context, intent.getStringExtra(HarvestNotifier.EXTRA_ALARM_TOKEN))) return
+                    HarvestNotifier.handleAlarmFire(context, intent.getLongExtra(HarvestNotifier.EXTRA_HARVEST_AT, 0L))
+                }
+                Intent.ACTION_BOOT_COMPLETED,
+                Intent.ACTION_MY_PACKAGE_REPLACED,
+                AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> HarvestNotifier.rearmIfPending(context)
+            }
+        } catch (e: RuntimeException) {
+            Log.w(C.TAG, "Unable to handle harvest reminder: ${intent.action}", e)
+        }
+    }
+}

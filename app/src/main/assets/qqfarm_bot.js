@@ -1,0 +1,2749 @@
+/*
+ * qqfarm_bot.js — 《QQ经典农场》(appid 1112386029) 自动化引擎
+ * 由 LSPosed 模块 io.github.deaanchora.qqfarm 注入到 QQ 小程序 MAIN ScriptRuntime (V8) 中执行。
+ *
+ * 设计约束：
+ *  1) 只复用游戏自身已建立的连接 / 加密 / 会话（NetControl.sendMsg），不重建鉴权链路。
+ *  2) 所有 hook 均 try/catch 包裹，严禁破坏宿主原逻辑。
+ *  3) 请求/回包字段严格对齐 analysis/QQ9375_OFFLINE_SCHEMA.json 与
+ *     analysis/QQ9375_HOOK_AND_SCHEMA.md 中已核实的 tag。
+ *  4) 绝不打印 token / cookie / 加密后正文；只输出业务字段与状态。
+ */
+(function () {
+    'use strict';
+
+    var G = (typeof globalThis !== 'undefined') ? globalThis
+        : (typeof window !== 'undefined') ? window
+            : (typeof GameGlobal !== 'undefined') ? GameGlobal : this;
+
+    if (!G) { return; }
+    if (G.__qqFarmAuto && G.__qqFarmAuto.__installed____) { return; }
+
+    var BOT_VERSION = '1.0.0';
+    var BRIDGE_TAG = '[QQFARM_BRIDGE]';
+
+    // ---------------------------------------------------------------------
+    // 0. 日志 / 桥接
+    // ---------------------------------------------------------------------
+    var logs = [];
+
+    function ts() { return Date.now(); }
+
+    function toEpochMs(value) {
+        return value > 0 ? (value < 1e12 ? value * 1000 : value) : 0;
+    }
+
+    function formatRemain(ms) {
+        var seconds = Math.ceil(Math.max(0, ms) / 1000);
+        if (seconds >= 86400) { return Math.floor(seconds / 86400) + '天' + Math.floor(seconds % 86400 / 3600) + '小时'; }
+        if (seconds >= 3600) { return Math.floor(seconds / 3600) + '小时' + Math.floor(seconds % 3600 / 60) + '分'; }
+        if (seconds >= 60) { return Math.floor(seconds / 60) + '分' + seconds % 60 + '秒'; }
+        return seconds + '秒';
+    }
+
+    function formatClock(tsMs) {
+        var date = new Date(tsMs);
+        function pad(n) { return n < 10 ? '0' + n : String(n); }
+        return pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+    }
+
+    function pushLog(level, msg) {
+        var item = { ts: ts(), level: level || 'info', msg: String(msg == null ? '' : msg) };
+        logs.push(item);
+        if (logs.length > 50) { logs.splice(0, logs.length - 50); }
+        emit({ type: 'log', level: item.level, msg: item.msg, ts: item.ts });
+        return item;
+    }
+
+    function log() {
+        var parts = [];
+        for (var i = 0; i < arguments.length; i++) { parts.push(String(arguments[i])); }
+        pushLog('info', parts.join(' '));
+    }
+    function warn() {
+        var parts = [];
+        for (var i = 0; i < arguments.length; i++) { parts.push(String(arguments[i])); }
+        pushLog('warn', parts.join(' '));
+    }
+    function errorLog() {
+        var parts = [];
+        for (var i = 0; i < arguments.length; i++) { parts.push(String(arguments[i])); }
+        pushLog('error', parts.join(' '));
+    }
+
+    function getTritonLogScript() {
+        var tt = G.__TT__GLOBAL__;
+        var roots = [G.__ttObjdec__, G, tt && tt.__ttObjdec__];
+        for (var i = 0; i < roots.length; i++) {
+            var triton = roots[i] && roots[i].Triton;
+            var script = triton && triton.Script;
+            if (script && typeof script._log === 'function') { return script; }
+        }
+        return null;
+    }
+
+    /** JS -> Java：原生事件获确认后不再写日志，避免重复上报。 */
+    function emit(payload) {
+        var text;
+        try { text = JSON.stringify(payload); } catch (e) { return; }
+        if (!text) { return; }
+        var tt = G.__TT__GLOBAL__;
+        var objdec = G.__ttObjdec__;
+        var nativeTargets = [
+            ['QQJSCore', G.QQJSCore],
+            ['window.QQJSCore', G.window && G.window.QQJSCore],
+            ['__TT__GLOBAL__.QQJSCore', tt && tt.QQJSCore],
+            ['WeixinJSCore', G.WeixinJSCore],
+            ['NativeGlobal', G.NativeGlobal],
+            ['Triton.Script', G.Triton && G.Triton.Script],
+            ['__ttObjdec__.Triton.Script', objdec && objdec.Triton && objdec.Triton.Script],
+            ['globalThis', G]
+        ];
+        for (var i = 0; i < nativeTargets.length; i++) {
+            try {
+                var target = nativeTargets[i][1];
+                if (target && typeof target.invokeHandler === 'function') {
+                    var ret = target.invokeHandler('__qqfarm_bridge__', text, 0);
+                    if (typeof ret === 'string' && ret.indexOf('"ok":true') >= 0) {
+                        state.lastBridgeChannel = nativeTargets[i][0];
+                        return;
+                    }
+                }
+            } catch (e) { }
+        }
+        try {
+            if (typeof G.__qqfarmEmit === 'function') {
+                G.__qqfarmEmit(text);
+                state.lastBridgeChannel = '__qqfarmEmit';
+                return;
+            }
+        } catch (e) { }
+        try {
+            var br = G.WeixinJSBridge || (G.window && G.window.WeixinJSBridge);
+            if (br && typeof br.invoke === 'function') {
+                // 没有同步确认，继续尝试日志兜底。
+                br.invoke('__qqfarm_bridge__', { data: text }, function () { });
+            }
+        } catch (e) { }
+        var line = BRIDGE_TAG + text;
+        try {
+            var script = getTritonLogScript();
+            if (script) {
+                script._log(line);
+                state.lastBridgeChannel = 'Triton._log';
+                return;
+            }
+        } catch (e) { }
+        try {
+            if (typeof console !== 'undefined' && console) {
+                // QGameAndroid.js 的发布版过滤 console.log，但保留 error。
+                if (typeof console.error === 'function') {
+                    console.error(line);
+                    state.lastBridgeChannel = 'console.error';
+                    return;
+                }
+                if (typeof console.log === 'function') {
+                    console.log(line);
+                    state.lastBridgeChannel = 'console.log';
+                    return;
+                }
+            }
+        } catch (e) { }
+        try {
+            if (typeof print === 'function') {
+                print(line);
+                state.lastBridgeChannel = 'print';
+            }
+        } catch (e) { }
+    }
+
+    function emitStatus() {
+        emit({
+            type: 'status',
+            ts: ts(),
+            running: !!state.running,
+            busy: !!state.busy,
+            consecutiveErrors: state.consecutiveErrors,
+            lastRunAt: state.lastRunAt,
+            nextRunAt: state.nextRunAt,
+            nextRunReason: state.nextRunReason,
+            nextHarvestAt: state.nextHarvestAt,
+            nextHarvestReason: state.nextHarvestReason,
+            harvestScheduleKnown: state.harvestScheduleKnown,
+            farmNextAt: state.farmNextAt,
+            ranchNextAt: state.ranchNextAt,
+            smartSchedule: !!state.cfg.smartSchedule,
+            summary: state.lastSummary || ''
+        });
+    }
+
+    // ---------------------------------------------------------------------
+    // 1. 极简 protobuf 编解码（tag 严格取自离线 schema）
+    // ---------------------------------------------------------------------
+    var PB = (function () {
+        function utf8Bytes(str) {
+            var out = [];
+            for (var i = 0; i < str.length; i++) {
+                var c = str.charCodeAt(i);
+                if (c < 0x80) { out.push(c); }
+                else if (c < 0x800) { out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f)); }
+                else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+                    var c2 = str.charCodeAt(i + 1);
+                    var cp = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00);
+                    out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+                    i++;
+                } else { out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f)); }
+            }
+            return out;
+        }
+
+        function Writer() { this.b = []; }
+        Writer.prototype.raw = function (arr) {
+            for (var i = 0; i < arr.length; i++) { this.b.push(arr[i] & 0xff); }
+            return this;
+        };
+        Writer.prototype.varint = function (v) {
+            if (typeof v === 'bigint') {
+                var big = v;
+                if (big < 0n) { big = big + (1n << 64n); }
+                while (big > 127n) { this.b.push(Number(big & 127n) | 0x80); big >>= 7n; }
+                this.b.push(Number(big));
+                return this;
+            }
+            var n = Math.floor(Number(v) || 0);
+            if (n < 0) {
+                // 负数按 64 位补码编码
+                var b = BigInt(n);
+                b = b + (1n << 64n);
+                while (b > 127n) { this.b.push(Number(b & 127n) | 0x80); b >>= 7n; }
+                this.b.push(Number(b));
+                return this;
+            }
+            while (n > 127) { this.b.push((n & 0x7f) | 0x80); n = Math.floor(n / 128); }
+            this.b.push(n);
+            return this;
+        };
+        Writer.prototype.tag = function (field, wire) { return this.varint(field * 8 + wire); };
+        Writer.prototype.int = function (field, v) {
+            if (v === undefined || v === null || v === 0) { return this; }
+            this.tag(field, 0); this.varint(v); return this;
+        };
+        Writer.prototype.bool = function (field, v) {
+            if (!v) { return this; }
+            this.tag(field, 0); this.varint(1); return this;
+        };
+        Writer.prototype.string = function (field, v) {
+            if (v === undefined || v === null || v === '') { return this; }
+            var bytes = utf8Bytes(String(v));
+            this.tag(field, 2); this.varint(bytes.length); this.raw(bytes); return this;
+        };
+        Writer.prototype.bytes = function (field, buf) {
+            if (!buf || !buf.length) { return this; }
+            this.tag(field, 2); this.varint(buf.length); this.raw(buf); return this;
+        };
+        Writer.prototype.message = function (field, w) { return this.bytes(field, w.finish()); };
+        /** repeated int64，逐个 tag+varint（unpacked，服务端两种都接受） */
+        Writer.prototype.intList = function (field, arr) {
+            if (!arr || !arr.length) { return this; }
+            for (var i = 0; i < arr.length; i++) { this.int(field, arr[i]); }
+            return this;
+        };
+        Writer.prototype.packedIntList = function (field, arr) {
+            if (!arr || !arr.length) { return this; }
+            var packed = new Writer();
+            for (var i = 0; i < arr.length; i++) { packed.varint(arr[i]); }
+            return this.bytes(field, packed.b);
+        };
+        Writer.prototype.messageList = function (field, list, writerFactory) {
+            if (!list || !list.length) { return this; }
+            for (var i = 0; i < list.length; i++) {
+                var w = writerFactory(list[i], i);
+                if (w) { this.message(field, w); }
+            }
+            return this;
+        };
+        Writer.prototype.finish = function () {
+            var u8 = new Uint8Array(this.b.length);
+            for (var i = 0; i < this.b.length; i++) { u8[i] = this.b[i]; }
+            return u8;
+        };
+
+        function Reader(buf) {
+            if (buf instanceof Uint8Array || buf instanceof ArrayBuffer) { this.b = buf instanceof ArrayBuffer ? new Uint8Array(buf) : buf; }
+            else if (buf && buf.buffer) { this.b = new Uint8Array(buf.buffer, buf.byteOffset || 0, buf.byteLength || 0); }
+            else { this.b = new Uint8Array(0); }
+            this.p = 0; this.n = this.b.length;
+        }
+        Reader.prototype.eof = function () { return this.p >= this.n; };
+        Reader.prototype.varint = function () {
+            var shift = 0, result = 0;
+            while (this.p < this.n) {
+                var byte = this.b[this.p++];
+                if (shift < 28) { result += (byte & 0x7f) << shift; }
+                else { result += (byte & 0x7f) * Math.pow(2, shift); }
+                if (!(byte & 0x80)) { return result; }
+                shift += 7;
+                if (shift > 63) { break; }
+            }
+            return result;
+        };
+        Reader.prototype.skip = function (wire) {
+            if (wire === 0) { this.varint(); }
+            else if (wire === 2) { var l = this.varint(); this.p += l; }
+            else if (wire === 5) { this.p += 4; }
+            else if (wire === 1) { this.p += 8; }
+            else { this.p = this.n; }
+        };
+        Reader.prototype.bytes = function (len) { var v = this.b.subarray(this.p, this.p + len); this.p += len; return v; };
+
+        /** 解析一层消息 -> { tag: [ {w, v} ] } */
+        function parse(buf) {
+            var r = new Reader(buf), out = {};
+            while (!r.eof()) {
+                var key = r.varint();
+                if (!key) { break; }
+                var field = Math.floor(key / 8), wire = key & 7, val;
+                if (wire === 0) { val = r.varint(); }
+                else if (wire === 2) { val = r.bytes(r.varint()); }
+                else if (wire === 5) { val = r.bytes(4); }
+                else if (wire === 1) { val = r.bytes(8); }
+                else { r.skip(wire); continue; }
+                (out[field] || (out[field] = [])).push({ w: wire, v: val });
+            }
+            return out;
+        }
+
+        function entries(msg, field) { return (msg && msg[field]) || []; }
+        function has(msg, field) { return entries(msg, field).length > 0; }
+        function n(msg, field, def) {
+            var list = entries(msg, field);
+            if (!list.length) { return def === undefined ? 0 : def; }
+            for (var i = list.length - 1; i >= 0; i--) { if (list[i].w === 0) { return list[i].v; } }
+            return def === undefined ? 0 : def;
+        }
+        function s(msg, field, def) {
+            var list = entries(msg, field);
+            for (var i = list.length - 1; i >= 0; i--) {
+                if (list[i].w === 2) { return utf8Decode(list[i].v); }
+            }
+            return def === undefined ? '' : def;
+        }
+        function bo(msg, field) { return n(msg, field, 0) !== 0; }
+        function sub(msg, field) {
+            var list = entries(msg, field);
+            for (var i = list.length - 1; i >= 0; i--) {
+                if (list[i].w === 2) { return parse(list[i].v); }
+            }
+            return null;
+        }
+        function list(msg, field) {
+            var out = [], items = entries(msg, field);
+            for (var i = 0; i < items.length; i++) {
+                if (items[i].w === 2) { out.push(parse(items[i].v)); }
+            }
+            return out;
+        }
+        /** repeated int64：同时兼容 packed 与 unpacked */
+        function intList(msg, field) {
+            var out = [], items = entries(msg, field);
+            for (var i = 0; i < items.length; i++) {
+                if (items[i].w === 0) { out.push(items[i].v); }
+                else if (items[i].w === 2) {
+                    var r = new Reader(items[i].v);
+                    while (!r.eof()) { out.push(r.varint()); }
+                }
+            }
+            return out;
+        }
+        function int(msg, field, def) { return n(msg, field, def); }
+        function bytesList(msg, field) {
+            var out = [], items = entries(msg, field);
+            for (var i = 0; i < items.length; i++) { if (items[i].w === 2) { out.push(items[i].v); } }
+            return out;
+        }
+        function utf8Decode(bytes) {
+            var out = '', i = 0;
+            while (i < bytes.length) {
+                var b = bytes[i++];
+                if (b < 0x80) { out += String.fromCharCode(b); }
+                else if (b < 0xe0) { out += String.fromCharCode(((b & 0x1f) << 6) | (bytes[i++] & 0x3f)); }
+                else if (b < 0xf0) {
+                    out += String.fromCharCode(((b & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f));
+                } else {
+                    var cp = ((b & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f);
+                    cp -= 0x10000;
+                    out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+                }
+            }
+            return out;
+        }
+        /** 统一成一个 Uint8Array（兼容 base64 字符串 / 普通数组 / ArrayBuffer） */
+        function toBytes(body) {
+            if (!body) { return null; }
+            if (body instanceof Uint8Array) { return body; }
+            if (typeof ArrayBuffer !== 'undefined' && body instanceof ArrayBuffer) { return new Uint8Array(body); }
+            if (body && body.buffer && typeof body.byteLength === 'number') {
+                return new Uint8Array(body.buffer, body.byteOffset || 0, body.byteLength);
+            }
+            if (typeof body === 'string') {
+                var s = body, out = [], i = 0, map = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+                while (i < s.length) {
+                    var c1 = map.indexOf(s.charAt(i++)); if (c1 < 0) { break; }
+                    var c2 = map.indexOf(s.charAt(i++));
+                    var c3 = map.indexOf(s.charAt(i++));
+                    var c4 = map.indexOf(s.charAt(i++));
+                    out.push((c1 << 2) | (c2 >> 4));
+                    if (c3 >= 0) { out.push(((c2 & 15) << 4) | (c3 >> 2)); }
+                    if (c4 >= 0) { out.push(((c3 & 3) << 6) | c4); }
+                }
+                return new Uint8Array(out);
+            }
+            if (Array.isArray(body)) { return new Uint8Array(body); }
+            return null;
+        }
+
+        return {
+            Writer: Writer, Reader: Reader, parse: parse, toBytes: toBytes,
+            has: has, num: n, int: int, str: s, bool: bo, sub: sub, list: list,
+            intList: intList, bytesList: bytesList
+        };
+    })();
+
+    // ---------------------------------------------------------------------
+    // 2. 请求编码器（tag 见 QQ9375_HOOK_AND_SCHEMA.md）
+    // ---------------------------------------------------------------------
+    var ENC = {
+        empty: function () { return new Uint8Array(0); },
+        getBag: function (sceneId) {
+            return new PB.Writer().int(1, sceneId || 1).int(2, 0).finish();
+        },
+        mallList: function (slotType, sceneId) {
+            return new PB.Writer().int(1, slotType).bool(2, false).int(3, sceneId).finish();
+        },
+        purchase: function (id) {
+            return new PB.Writer().int(1, id).int(2, 1).finish();
+        },
+        reportShare: function (id, docId) {
+            var w = new PB.Writer().int(1, id);
+            if (docId > 0) { w.int(4, docId); }
+            return w.finish();
+        },
+        claimShare: function (id) {
+            return new PB.Writer().int(1, id).finish();
+        },
+        mysteryBuy: function (goodsId) {
+            return new PB.Writer().int(1, goodsId).finish();
+        },
+
+        allLands: function (hostGid) {
+            var w = new PB.Writer();
+            w.int(1, hostGid || 0);
+            return w.finish();
+        },
+        landIds: function (landIds) {
+            var w = new PB.Writer();
+            w.intList(1, landIds);
+            return w.finish();
+        },
+        harvest: function (landIds, hostGid) {
+            var w = new PB.Writer();
+            w.intList(1, landIds);
+            w.int(2, hostGid || 0);
+            w.bool(3, false);
+            return w.finish();
+        },
+        plant: function (groups) {
+            // groups: [{seedId, landIds}]
+            var w = new PB.Writer();
+            for (var i = 0; i < groups.length; i++) {
+                var g = groups[i];
+                var inner = new PB.Writer();
+                inner.int(1, g.seedId);
+                inner.packedIntList(2, g.landIds);
+                inner.bool(3, false);
+                w.message(2, inner);
+            }
+            return w.finish();
+        },
+        sell: function (items) {
+            var w = new PB.Writer();
+            for (var i = 0; i < items.length; i++) {
+                var inner = new PB.Writer();
+                inner.int(1, items[i].id);
+                inner.int(2, items[i].count);
+                w.message(1, inner);
+            }
+            return w.finish();
+        },
+        shopProfiles: function (sceneId) {
+            var w = new PB.Writer(); w.int(1, sceneId || 0); return w.finish();
+        },
+        shopInfo: function (shopId) {
+            var w = new PB.Writer(); w.int(1, shopId); return w.finish();
+        },
+        buyGoods: function (goodsId, num, price) {
+            var w = new PB.Writer();
+            w.int(1, goodsId); w.int(2, num); w.int(3, price);
+            return w.finish();
+        },
+        taskInfo: function (sceneId) {
+            var w = new PB.Writer(); w.int(1, sceneId || 0); return w.finish();
+        },
+        batchClaim: function (ids) {
+            var w = new PB.Writer(); w.intList(1, ids); return w.finish();
+        },
+        claimTask: function (id) {
+            var w = new PB.Writer(); w.int(1, id); w.bool(2, false); return w.finish();
+        },
+        claimDaily: function (type, pointIds) {
+            var w = new PB.Writer(); w.int(1, type); w.intList(2, pointIds); return w.finish();
+        },
+        ranchDetail: function (hostGid, instIds) {
+            var w = new PB.Writer();
+            w.int(1, hostGid || 0);
+            w.intList(2, instIds || []);
+            return w.finish();
+        },
+        placeAnimal: function (items) {
+            return new PB.Writer().messageList(1, items, function (item) {
+                return new PB.Writer().int(1, item.ranch_inst_id).int(2, item.animal_id)
+                    .int(3, item.giant_cub_item_id);
+            }).finish();
+        },
+        harvestRanch: function (op, instIds, animals, shelves) {
+            var w = new PB.Writer();
+            w.intList(2, instIds || []);
+            w.int(3, op);
+            if (animals && animals.length) {
+                for (var i = 0; i < animals.length; i++) {
+                    var a = new PB.Writer();
+                    a.int(1, animals[i].ranch_inst_id);
+                    a.int(2, animals[i].animal_inst_id);
+                    w.message(4, a);
+                }
+            }
+            if (shelves && shelves.length) {
+                for (var j = 0; j < shelves.length; j++) {
+                    var sh = new PB.Writer();
+                    sh.int(1, shelves[j].ranch_inst_id);
+                    sh.int(2, shelves[j].slot_index);
+                    w.message(5, sh);
+                }
+            }
+            return w.finish();
+        },
+        cleanAllRanch: function (hostGid, instIds) {
+            var w = new PB.Writer();
+            w.int(1, hostGid || 0);
+            w.intList(2, instIds || []);
+            return w.finish();
+        },
+        strokeAnimal: function (hostGid, ref) {
+            var w = new PB.Writer();
+            w.int(1, hostGid || 0);
+            var inner = new PB.Writer();
+            inner.int(1, ref.ranch_inst_id);
+            inner.int(2, ref.animal_inst_id);
+            w.message(2, inner);
+            return w.finish();
+        },
+        feedAnimal: function (targets, bucketType) {
+            var w = new PB.Writer();
+            for (var i = 0; i < targets.length; i++) {
+                var a = new PB.Writer();
+                a.int(1, targets[i].ranch_inst_id);
+                a.int(2, targets[i].animal_inst_id);
+                w.message(1, a);
+            }
+            w.int(2, bucketType || 1);
+            return w.finish();
+        },
+        addFeed: function (instanceId, count, useGold, hostGid) {
+            var w = new PB.Writer();
+            w.int(1, instanceId);
+            w.int(2, count);
+            w.bool(3, !!useGold);
+            w.int(4, hostGid || 0);
+            return w.finish();
+        },
+        facilityDetail: function (instanceId, hostGid) {
+            var w = new PB.Writer();
+            w.int(1, instanceId);
+            w.int(2, hostGid || 0);
+            return w.finish();
+        }
+    };
+
+    // ---------------------------------------------------------------------
+    // 3. 回包解码器
+    // ---------------------------------------------------------------------
+    function decodeItem(m) {
+        return { id: PB.int(m, 1), count: PB.int(m, 2) };
+    }
+    function decodeItems(m, field) {
+        var arr = PB.list(m, field), out = [];
+        for (var i = 0; i < arr.length; i++) { out.push(decodeItem(arr[i])); }
+        return out;
+    }
+
+    function decodeMysteryCard(m) {
+        return {
+            goodsId: PB.int(m, 1), itemId: PB.int(m, 2), quality: PB.int(m, 3),
+            count: PB.int(m, 4), currencyId: PB.int(m, 5), unitPrice: PB.int(m, 6),
+            discount: PB.int(m, 7), purchased: PB.bool(m, 8), originalPrice: PB.int(m, 9)
+        };
+    }
+
+    var DEC = {
+        allLands: function (bytes) {
+            var m = PB.parse(bytes);
+            var lands = PB.list(m, 1), out = [], nowMs = ts();
+            for (var i = 0; i < lands.length; i++) {
+                var lm = lands[i], plant = PB.sub(lm, 10);
+                var info = {
+                    id: PB.int(lm, 1),
+                    unlocked: PB.bool(lm, 2),
+                    level: PB.int(lm, 3, null),
+                    plant: null
+                };
+                if (plant) {
+                    var phases = PB.list(plant, 4).map(function (p) {
+                        return {
+                            phase: PB.int(p, 1), beginTime: PB.int(p, 2), phaseId: PB.int(p, 3),
+                            dryTime: PB.int(p, 6), weedsTime: PB.int(p, 7), insectTime: PB.int(p, 8)
+                        };
+                    });
+                    var phase = phases.length ? phases[0].phase : 0;
+                    var latestBeginMs = 0, matureAtMs = 0;
+                    for (var j = 0; j < phases.length; j++) {
+                        var entry = phases[j], beginMs = toEpochMs(entry.beginTime);
+                        if (beginMs > latestBeginMs && beginMs <= nowMs) {
+                            latestBeginMs = beginMs;
+                            phase = entry.phase;
+                        }
+                        if (!matureAtMs && entry.phase === PHASE_MATURE && beginMs > 0) { matureAtMs = beginMs; }
+                    }
+                    info.plant = {
+                        id: PB.int(plant, 1),
+                        name: PB.str(plant, 2),
+                        phase: phase,
+                        phases: phases,
+                        matureAtMs: matureAtMs,
+                        dryNum: PB.int(plant, 6),
+                        weedOwners: PB.intList(plant, 12),
+                        insectOwners: PB.intList(plant, 13),
+                        fruitNum: PB.int(plant, 11),
+                        leftFruitNum: PB.int(plant, 18),
+                        growSec: PB.int(plant, 15)
+                    };
+                }
+                out.push(info);
+            }
+            return { lands: out };
+        },
+        harvest: function (bytes) {
+            var m = PB.parse(bytes);
+            return {
+                items: decodeItems(m, 2),
+                lostItems: decodeItems(m, 3),
+                extraItems: decodeItems(m, 6),
+                lands: PB.list(m, 1)
+            };
+        },
+        landChange: function (bytes) {
+            var m = PB.parse(bytes);
+            return { lands: PB.list(m, 1) };
+        },
+        bag: function (bytes) {
+            var m = PB.parse(bytes);
+            var bag = PB.sub(m, 1);
+            if (!bag) { return { items: [] }; }
+            return { items: decodeItems(bag, 1) };
+        },
+        getBag: function (bytes) {
+            var m = PB.parse(bytes);
+            return { items: decodeItems(m, 1).concat(decodeItems(m, 2)) };
+        },
+        mallList: function (bytes) {
+            var m = PB.parse(bytes);
+            return {
+                refreshTime: PB.int(m, 2),
+                products: PB.list(m, 1).map(function (p) {
+                    return {
+                        id: PB.int(p, 1), name: PB.str(p, 2), slotType: PB.int(p, 3),
+                        isFree: PB.bool(p, 6), isAvailablePurchase: PB.bool(p, 8),
+                        adId: PB.int(p, 17), adOnly: PB.bool(p, 18), isOwned: PB.bool(p, 20)
+                    };
+                })
+            };
+        },
+        purchase: function (bytes) {
+            var m = PB.parse(bytes);
+            return { id: PB.int(m, 1), success: PB.has(m, 2) ? PB.bool(m, 2) : null };
+        },
+        checkCanShare: function (bytes) {
+            return { canShare: PB.bool(PB.parse(bytes), 1) };
+        },
+        claimShare: function (bytes) {
+            return { rewards: decodeItems(PB.parse(bytes), 1) };
+        },
+        activeNPC: function (bytes) {
+            var m = PB.parse(bytes);
+            return {
+                present: PB.bool(m, 1), cards: PB.list(m, 2).map(decodeMysteryCard),
+                activeTime: PB.int(m, 3), offlineTime: PB.int(m, 4)
+            };
+        },
+        mysteryBuy: function (bytes) {
+            var m = PB.parse(bytes), card = PB.sub(m, 2);
+            return { rewards: decodeItems(m, 1), card: card ? decodeMysteryCard(card) : null };
+        },
+        sell: function (bytes) {
+            var m = PB.parse(bytes);
+            return { sold: decodeItems(m, 1), got: decodeItems(m, 2) };
+        },
+        shopProfiles: function (bytes) {
+            var m = PB.parse(bytes);
+            var profiles = PB.list(m, 1), out = [];
+            for (var i = 0; i < profiles.length; i++) {
+                out.push({
+                    shopId: PB.int(profiles[i], 1),
+                    name: PB.str(profiles[i], 2),
+                    shopType: PB.int(profiles[i], 3),
+                    sceneIds: PB.intList(profiles[i], 4),
+                    isRotationShop: PB.bool(profiles[i], 5)
+                });
+            }
+            return { profiles: out };
+        },
+        shopInfo: function (bytes) {
+            var m = PB.parse(bytes);
+            var goods = PB.list(m, 1), out = [];
+            for (var i = 0; i < goods.length; i++) {
+                var g = goods[i];
+                out.push({
+                    goodsId: PB.int(g, 1),
+                    boughtNum: PB.int(g, 2),
+                    price: PB.int(g, 3),
+                    limitCount: PB.int(g, 4),
+                    unlocked: PB.bool(g, 5),
+                    itemId: PB.int(g, 6),
+                    itemCount: PB.int(g, 7),
+                    discountPrice: PB.int(g, 11),
+                    discountStart: PB.int(g, 12),
+                    discountEnd: PB.int(g, 13)
+                });
+            }
+            return { goods: out };
+        },
+        buyGoods: function (bytes) {
+            var m = PB.parse(bytes);
+            return { getItems: decodeItems(m, 2), costItems: decodeItems(m, 3) };
+        },
+        taskInfo: function (bytes) {
+            var m = PB.parse(bytes);
+            var ti = PB.sub(m, 1);
+            if (!ti) { return { tasks: [], actives: [] }; }
+            var tasks = [], i;
+            var groups = [PB.list(ti, 1), PB.list(ti, 2), PB.list(ti, 3)];
+            for (var gi = 0; gi < groups.length; gi++) {
+                for (i = 0; i < groups[gi].length; i++) {
+                    var t = groups[gi][i];
+                    tasks.push({
+                        id: PB.int(t, 1),
+                        progress: PB.int(t, 2),
+                        claimed: PB.bool(t, 3),
+                        unlocked: PB.bool(t, 4),
+                        totalProgress: PB.int(t, 6),
+                        taskType: PB.int(t, 10),
+                        group: PB.int(t, 11),
+                        desc: PB.str(t, 9)
+                    });
+                }
+            }
+            var actives = [];
+            var am = PB.list(ti, 4);
+            for (i = 0; i < am.length; i++) {
+                var a = am[i];
+                var rewards = PB.list(a, 3), rs = [];
+                for (var j = 0; j < rewards.length; j++) {
+                    rs.push({
+                        pointId: PB.int(rewards[j], 1),
+                        needProgress: PB.int(rewards[j], 2),
+                        status: PB.int(rewards[j], 3)
+                    });
+                }
+                actives.push({ type: PB.int(a, 1), progress: PB.int(a, 2), rewards: rs });
+            }
+            return { tasks: tasks, actives: actives };
+        },
+        taskClaim: function (bytes) {
+            var m = PB.parse(bytes);
+            return { items: decodeItems(m, 1), compensated: decodeItems(m, 3) };
+        },
+        ranchDetail: function (bytes) {
+            var m = PB.parse(bytes);
+            var ranches = PB.list(m, 1), out = [];
+            for (var i = 0; i < ranches.length; i++) {
+                var r = ranches[i];
+                var animals = [], am = PB.list(r, 4);
+                for (var a = 0; a < am.length; a++) {
+                    var an = am[a];
+                    var mut = PB.sub(an, 30);
+                    animals.push({
+                        ranchInstId: PB.int(an, 1),
+                        slotIndex: PB.int(an, 2),
+                        animalInstId: PB.int(an, 3),
+                        animalId: PB.int(an, 4),
+                        stage: PB.int(an, 5),
+                        produceCount: PB.int(an, 6),
+                        canHarvest: PB.bool(an, 7),
+                        growReadyAtMs: PB.int(an, 10),
+                        produceReadyAtMs: PB.int(an, 11),
+                        grassBlocked: PB.bool(an, 12),
+                        infantReadyAtMs: PB.int(an, 14),
+                        producing: PB.bool(an, 15),
+                        canDeliver: PB.bool(an, 16),
+                        deliveringUntilMs: PB.int(an, 17),
+                        canFeed: PB.bool(an, 18),
+                        matureReadyAtMs: PB.int(an, 25),
+                        strokable: mut ? PB.bool(mut, 8) : false,
+                        strokedGids: mut ? PB.intList(mut, 9) : []
+                    });
+                }
+                var shelves = [], sm = PB.list(r, 7);
+                for (var sIdx = 0; sIdx < sm.length; sIdx++) {
+                    var sh = sm[sIdx];
+                    shelves.push({
+                        slotIndex: PB.int(sh, 1),
+                        totalRemain: PB.int(sh, 3),
+                        canCollect: PB.bool(sh, 4)
+                    });
+                }
+                var hazards = [], hm = PB.list(r, 8);
+                for (var h = 0; h < hm.length; h++) {
+                    hazards.push({
+                        hazardId: PB.int(hm[h], 1),
+                        owner: PB.int(hm[h], 2),
+                        hazardType: PB.int(hm[h], 3)
+                    });
+                }
+                var grass = PB.sub(r, 5);
+                out.push({
+                    ranchInstId: PB.int(r, 1),
+                    capacity: PB.int(r, 2),
+                    animalCount: PB.int(r, 3),
+                    animals: animals,
+                    grassAmount: grass ? PB.int(grass, 1) : 0,
+                    grassEmptyAtMs: grass ? PB.int(grass, 2) : 0,
+                    husbandryType: PB.int(r, 6),
+                    shelves: shelves,
+                    hazards: hazards
+                });
+            }
+            return { ranches: out, interval: PB.int(m, 2) };
+        },
+        placeAnimal: function (bytes) {
+            var m = PB.parse(bytes);
+            // Both bundled clients use tag 3; accept tag 2 in the alternate schema too.
+            var ops = PB.list(m, 3);
+            if (!ops.length) { ops = PB.list(m, 2); }
+            return {
+                ranches: DEC.ranchDetail(bytes).ranches,
+                opResults: ops.map(function (op) { return { ranchInstId: PB.int(op, 1) }; })
+            };
+        },
+        ranchChange: function (bytes) {
+            var m = PB.parse(bytes);
+            return {
+                ranches: DEC.ranchDetail(PB.toBytes(bytes)).ranches,
+                opResultCount: PB.list(m, 2).length + PB.list(m, 5).length + PB.list(m, 3).length
+            };
+        },
+        stroke: function (bytes) {
+            var m = PB.parse(bytes);
+            return { triggered: PB.bool(m, 3), remainingTimes: PB.int(m, 4, -1) };
+        },
+        addFeed: function (bytes) {
+            var m = PB.parse(bytes);
+            var d = PB.sub(m, 1);
+            return {
+                feedCount: d ? PB.int(d, 1) : 0,
+                status: d ? PB.int(d, 8) : 0,
+                consumed: decodeItems(m, 2)
+            };
+        },
+        facilityDetail: function (bytes) {
+            var m = PB.parse(bytes);
+            var info = PB.sub(m, 1);
+            if (!info) { return { feedMachine: null }; }
+            var fm = PB.sub(info, 21);
+            return {
+                instanceId: PB.int(info, 1),
+                level: PB.int(info, 7),
+                facilityId: PB.int(info, 8),
+                feedMachine: fm ? {
+                    feedCount: PB.int(fm, 1),
+                    consumeRate: PB.int(fm, 2),
+                    remainingSecs: PB.int(fm, 4),
+                    isOwner: PB.bool(fm, 7),
+                    status: PB.int(fm, 8)
+                } : null
+            };
+        },
+        buildingList: function (bytes) {
+            var m = PB.parse(bytes);
+            var items = PB.list(m, 1), out = [];
+            for (var i = 0; i < items.length; i++) {
+                out.push({
+                    instId: PB.int(items[i], 1),
+                    facilityId: PB.int(items[i], 2),
+                    level: PB.int(items[i], 3)
+                });
+            }
+            return { items: out };
+        }
+    };
+
+    // ---------------------------------------------------------------------
+    // 4. System.register 抓钩（Phase 1）
+    // ---------------------------------------------------------------------
+    var state = {
+        booted: false,
+        bootedAt: 0,
+        lastBridgeChannel: '',
+        modules: {},
+        moduleIds: [],
+        systemWrapped: false,
+        netControl: null,
+        netControlSource: '',
+        sniffedNetControl: null,
+        oops: null,
+        gamepb: null,
+        corepb: null,
+        gatepb: null,
+        mygamepb: null,
+        methodNames: null,
+        mcboot: { animal: false, homestead: false, index: false, services: {} },
+        wxSocket: false,
+        wssHost: '',
+        running: false,
+        busy: false,
+        loopTimer: null,
+        runTimer: null,
+        consecutiveErrors: 0,
+        tripped: false,
+        lastRunAt: 0,
+        nextRunAt: 0,
+        nextRunReason: '',
+        nextHarvestAt: 0,
+        nextHarvestReason: '',
+        harvestScheduleKnown: false,
+        farmNextAt: 0,
+        ranchNextAt: 0,
+        latestLands: [],
+        latestRanches: [],
+        pendingDueAt: 0,
+        lastSummary: '',
+        hostGid: 0,
+        ranchInstIds: [],
+        animalConfigHelper: null,
+        mcConfigEnumDef: null,
+        plantIndex: null,
+        plantSingleMode: false,
+        lastShareClaimDay: '',
+        cfg: null,
+        lastDiag: null,
+        cycleCount: 0
+    };
+
+    var MOD_OOPS = 'chunks:///_virtual/Oops.ts';
+    var MOD_NETCONTROL = 'chunks:///_virtual/NetControl.ts';
+    var MOD_NETNODE = 'chunks:///_virtual/NetNode.ts';
+    var MOD_MYGAMEPB = 'chunks:///_virtual/mygamepb.ts';
+    var MOD_METHODNAME = 'chunks:///_virtual/ServiceMethodName.ts';
+    var MOD_MC_ANIMAL = 'chunks:///_virtual/animal.ts';
+    var MOD_MC_HOMESTEAD = 'chunks:///_virtual/homestead.ts';
+    var MOD_MC_INDEX = 'chunks:///_virtual/index.ts';
+    var MOD_MC_ANIMAL_CONFIG = 'chunks:///_virtual/MCAnimalConfigHelper.ts';
+    var MOD_MC_CONFIG_ENUM = 'chunks:///_virtual/mcConfigEnumDef.ts';
+
+    function gidFromSelfModel(owner) {
+        var model = owner && owner.selfModel;
+        var gid = model && Number(model.gid);
+        return gid > 10000 ? gid : 0;
+    }
+
+    function captureHostGid(ns) {
+        if (state.hostGid || !ns) { return; }
+        try {
+            var gid = gidFromSelfModel(ns) || gidFromSelfModel(ns.GlobalData) || gidFromSelfModel(ns.default);
+            if (gid) {
+                state.hostGid = gid;
+                log('已从 selfModel 获取自己的 GID（用于牧场归属）');
+            }
+        } catch (e) { }
+    }
+
+    function resolveHostGid() {
+        for (var i = 0; !state.hostGid && i < state.moduleIds.length; i++) {
+            captureHostGid(state.modules[state.moduleIds[i]]);
+        }
+        return state.hostGid;
+    }
+
+    function rememberModule(id, ns) {
+        if (!id || typeof id !== 'string') { return; }
+        if (!state.modules[id]) { state.moduleIds.push(id); }
+        state.modules[id] = ns;
+        if (id === MOD_MC_ANIMAL_CONFIG && ns.MCAnimalConfigHelper) {
+            state.animalConfigHelper = ns.MCAnimalConfigHelper;
+        }
+        if (id === MOD_MC_CONFIG_ENUM) { state.mcConfigEnumDef = ns; }
+        captureHostGid(ns);
+        try { afterModuleCaptured(id, ns); } catch (e) { }
+    }
+
+    function afterModuleCaptured(id, ns) {
+        if (id === MOD_OOPS) {
+            if (ns.oops) { state.oops = ns.oops; }
+            if (ns.oops && ns.oops.netWebSocket && !state.netControl) {
+                setNetControl(ns.oops.netWebSocket, 'oops.netWebSocket');
+            }
+        } else if (id === MOD_MYGAMEPB) {
+            if (ns.gamepb) { state.gamepb = ns.gamepb; }
+            if (ns.corepb) { state.corepb = ns.corepb; }
+            if (ns.gatepb) { state.gatepb = ns.gatepb; }
+            state.mygamepb = ns;
+        } else if (id === MOD_METHODNAME) {
+            state.methodNames = ns;
+        } else if (id === MOD_NETCONTROL && ns.NetControl) {
+            patchNetControlClass(ns.NetControl);
+        } else if (id === MOD_NETNODE && ns.NetNode) {
+            patchNetNodeClass(ns.NetNode);
+        } else if (id === MOD_MC_ANIMAL) {
+            state.mcboot.animal = true;
+        } else if (id === MOD_MC_HOMESTEAD) {
+            state.mcboot.homestead = true;
+        } else if (id === MOD_MC_INDEX) {
+            state.mcboot.index = true;
+            for (var k in ns) {
+                if (Object.prototype.hasOwnProperty.call(ns, k)) {
+                    var v = ns[k];
+                    if (v && typeof v === 'object' && typeof v.rpc !== 'undefined') {
+                        state.mcboot.services[k] = v;
+                    }
+                }
+            }
+        }
+        // 任意模块都可能带 netWebSocket 引用
+        if (!state.netControl) {
+            if (ns && ns.netWebSocket && typeof ns.netWebSocket.sendMsg === 'function') {
+                setNetControl(ns.netWebSocket, 'module:' + id);
+            } else if (ns && ns.oops && ns.oops.netWebSocket) {
+                setNetControl(ns.oops.netWebSocket, 'module.oops:' + id);
+            }
+        }
+    }
+
+    function setNetControl(nc, source) {
+        if (!nc || typeof nc.sendMsg !== 'function') { return; }
+        if (state.netControl === nc) { return; }
+        state.netControl = nc;
+        state.netControlSource = source || 'unknown';
+        try { log('已捕获 NetControl 通道（' + state.netControlSource + '）'); } catch (e) { }
+        emit({ type: 'capture', what: 'NetControl', source: state.netControlSource, ts: ts() });
+    }
+
+    function patchNetControlClass(cls) {
+        try {
+            var proto = cls && cls.prototype;
+            if (!proto || proto.__qqfarmPatched) { return; }
+            proto.__qqfarmPatched = true;
+            var origSendMsg = proto.sendMsg;
+            if (typeof origSendMsg === 'function') {
+                proto.sendMsg = function (payload, method, cb, service) {
+                    try {
+                        if (!state.netControl) { setNetControl(this, 'prototype.sendMsg'); }
+                        sniffRequest(payload, method, service);
+                    } catch (e) { }
+                    return origSendMsg.apply(this, arguments);
+                };
+            }
+            var origConnect = proto.connect;
+            if (typeof origConnect === 'function') {
+                proto.connect = function () {
+                    try { if (!state.netControl) { setNetControl(this, 'prototype.connect'); } } catch (e) { }
+                    return origConnect.apply(this, arguments);
+                };
+            }
+        } catch (e) { }
+    }
+
+    function patchNetNodeClass(cls) {
+        try {
+            var proto = cls && cls.prototype;
+            if (!proto || proto.__qqfarmPatched) { return; }
+            proto.__qqfarmPatched = true;
+            var origSend = proto.send;
+            if (typeof origSend === 'function') {
+                proto.send = function (payload, method, cb, service) {
+                    try { sniffRequest(payload, method, service); } catch (e) { }
+                    return origSend.apply(this, arguments);
+                };
+            }
+        } catch (e) { }
+    }
+
+    /** 只读旁路：从宿主自身请求里推断自己的 gid 与牧场实例 ID（不做任何改写）。 */
+    var GID_METHODS = { Harvest: 2, Farming: 2, WaterLand: 2, WeedOut: 2, Insecticide: 2, GetRanchDetail: 1, CleanAllRanch: 1, StrokeAnimal: 1, TriggerProduce: 1, AddFeed: 4 };
+    function sniffRequest(payload, method, service) {
+        try {
+            if (!method || !GID_METHODS[method]) { return; }
+            var bytes = PB.toBytes(payload);
+            if (!bytes || !bytes.length) { return; }
+            var m = PB.parse(bytes);
+            var gid = PB.int(m, GID_METHODS[method], 0);
+            if (gid > 10000 && gid !== state.hostGid) {
+                state.hostGid = gid;
+                log('已从宿主请求推断自己的 GID（用于牧场归属）');
+            }
+            if (method === 'GetRanchDetail' || method === 'CleanAllRanch') {
+                var ids = PB.intList(m, 2);
+                if (ids.length) { mergeRanchIds(ids); }
+            }
+        } catch (e) { }
+    }
+
+    function mergeRanchIds(ids) {
+        for (var i = 0; i < ids.length; i++) {
+            if (ids[i] && state.ranchInstIds.indexOf(ids[i]) < 0) { state.ranchInstIds.push(ids[i]); }
+        }
+    }
+
+    function wrapRegisterFn(origFn) {
+        if (typeof origFn !== 'function' || origFn.__qqfarmWrapped) { return origFn; }
+        var w = function (id, deps, declare) {
+            if (typeof id === 'string' && typeof declare === 'function' && !declare.__qqfarmDeclared) {
+                var ns = state.modules[id] || {};
+                var wrappedDeclare = function (exportFn, ctx) {
+                    var wrappedExport = function (name, value) {
+                        try {
+                            if (typeof name === 'string') {
+                                ns[name] = value;
+                            } else if (name && typeof name === 'object') {
+                                var keys = Object.keys(name);
+                                for (var i = 0; i < keys.length; i++) { ns[keys[i]] = name[keys[i]]; }
+                            }
+                            rememberModule(id, ns);
+                        } catch (e) { }
+                        return exportFn.apply(this, arguments);
+                    };
+                    var result = declare.call(this, wrappedExport, ctx);
+                    wrapResult(id, ns, result);
+                    return result;
+                };
+                // named-register may forward the same declaration to the wrapped base register.
+                wrappedDeclare.__qqfarmDeclared = true;
+                var args = Array.prototype.slice.call(arguments);
+                args[2] = wrappedDeclare;
+                return origFn.apply(this, args);
+            }
+            if (typeof id === 'string' && declare && typeof declare === 'object' && !declare.__qqfarmDeclared) {
+                try {
+                    var objNs = state.modules[id] || {};
+                    declare.__qqfarmDeclared = true;
+                    rememberModule(id, objNs);
+                    wrapResult(id, objNs, declare);
+                } catch (e) { }
+            }
+            return origFn.apply(this, arguments);
+        };
+        w.__qqfarmWrapped = true;
+        return w;
+    }
+
+    function wrapSystem(sys) {
+        if (!sys || typeof sys.register !== 'function') { return; }
+        if (Object.prototype.hasOwnProperty.call(sys, 'register')) {
+            var wrapped = wrapRegisterFn(sys.register);
+            if (sys.register !== wrapped) { sys.register = wrapped; }
+            if (sys.register === wrapped) { state.systemWrapped = true; }
+            return;
+        }
+        var proto = (sys.constructor && sys.constructor.prototype) || Object.getPrototypeOf(sys);
+        if (!proto || proto.register !== sys.register) { proto = Object.getPrototypeOf(sys); }
+        if (!proto || typeof proto.register !== 'function') { return; }
+        if (!Object.prototype.hasOwnProperty.call(proto, '__qqfarmProtoHooked')) {
+            var current = wrapRegisterFn(proto.register);
+            // Keep register on the prototype so late plugins can replace it without being shadowed.
+            Object.defineProperty(proto, 'register', {
+                configurable: true,
+                enumerable: false,
+                get: function () { return current; },
+                set: function (fn) { current = wrapRegisterFn(fn); }
+            });
+            Object.defineProperty(proto, '__qqfarmProtoHooked', { configurable: true, value: true });
+        }
+        state.systemWrapped = true;
+    }
+
+    function wrapResult(id, ns, result) {
+        try {
+            if (!result) { return; }
+            if (typeof result.execute === 'function' && !result.__qqfarmExec) {
+                result.__qqfarmExec = true;
+                var origExec = result.execute;
+                result.execute = function () {
+                    var r = origExec.apply(this, arguments);
+                    try { rememberModule(id, ns); } catch (e) { }
+                    return r;
+                };
+            }
+        } catch (e) { }
+    }
+
+    function installSystemHook() {
+        try {
+            if (G.System && typeof G.System.register === 'function') { wrapSystem(G.System); }
+        } catch (e) { }
+        try {
+            var sys = G.System;
+            var desc = Object.getOwnPropertyDescriptor(G, 'System');
+            if (!desc || desc.configurable) {
+                var holder = sys;
+                Object.defineProperty(G, 'System', {
+                    configurable: true,
+                    enumerable: false,
+                    get: function () { return holder; },
+                    set: function (v) {
+                        holder = v;
+                        try { wrapSystem(v); } catch (e) { }
+                    }
+                });
+            }
+        } catch (e) { }
+        // 轮询兜底（60 秒）
+        var tries = 0;
+        try {
+            var timer = setInterval(function () {
+                tries++;
+                try {
+                    if (G.System && !state.systemWrapped) { wrapSystem(G.System); }
+                } catch (e) { }
+                if (tries > 600 || state.systemWrapped) { clearInterval(timer); }
+            }, 100);
+        } catch (e) { }
+    }
+
+    function hookWxSocket() {
+        var names = ['wx', 'qq'];
+        for (var i = 0; i < names.length; i++) {
+            try {
+                var api = G[names[i]];
+                if (!api || typeof api.connectSocket !== 'function' || api.__qqfarmHooked) { continue; }
+                api.connectSocket = wrapConnectSocket(api.connectSocket);
+                api.__qqfarmHooked = true;
+            } catch (e) { }
+        }
+
+        function wrapConnectSocket(orig) {
+            return function (opts) {
+                try {
+                    state.wxSocket = true;
+                    if (opts && typeof opts.url === 'string') {
+                        var m = /^(wss?:\/\/[^\/]+)/i.exec(opts.url);
+                        if (m) { state.wssHost = m[1]; }
+                    }
+                    emit({ type: 'capture', what: 'connectSocket', host: state.wssHost, ts: ts() });
+                } catch (e) { }
+                return orig.apply(this, arguments);
+            };
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 5. 配置
+    // ---------------------------------------------------------------------
+    var DEFAULT_CFG = {
+        enabled: true,
+        intervalMin: 10,
+        smartSchedule: true,
+        notifyOnHarvest: true,
+        jitterPct: 20,
+        farm: { harvest: true, removeDead: true, care: true, plant: true, sell: false, dailyTask: true },
+        ranch: { enabled: true, harvest: true, place: true, feed: true, cleanStroke: true, dailyTask: true },
+        welfare: { mallDailyFree: true, dailyShare: true, mysteryShop: true },
+        plantStrategy: 'bag',
+        seedId: 0,
+        delayMin: 800,
+        delayMax: 1800,
+        errorThreshold: 5,
+        maxStrokes: 8,
+        addFeedCount: 10,
+        rpcTimeoutMs: 15000
+    };
+
+    function mergeCfg(base, patch) {
+        var out = {};
+        for (var k in base) {
+            if (!Object.prototype.hasOwnProperty.call(base, k)) { continue; }
+            if (base[k] && typeof base[k] === 'object' && !Array.isArray(base[k])) {
+                out[k] = mergeCfg(base[k], (patch && patch[k]) || {});
+            } else {
+                out[k] = (patch && patch[k] !== undefined && patch[k] !== null) ? patch[k] : base[k];
+            }
+        }
+        if (patch) {
+            for (var k2 in patch) {
+                if (Object.prototype.hasOwnProperty.call(patch, k2) && out[k2] === undefined) { out[k2] = patch[k2]; }
+            }
+        }
+        return out;
+    }
+
+    state.cfg = mergeCfg(DEFAULT_CFG, {});
+
+    // ---------------------------------------------------------------------
+    // 6. 工具
+    // ---------------------------------------------------------------------
+    function randInt(a, b) {
+        a = Number(a) || 0; b = Number(b) || 0;
+        if (b <= a) { return Math.max(0, a); }
+        return a + Math.floor(Math.random() * (b - a + 1));
+    }
+    function sleep(ms) {
+        ms = Math.max(0, Number(ms) || 0);
+        return new Promise(function (res) {
+            try { setTimeout(res, ms); } catch (e) { res(); }
+        });
+    }
+    /** 迷你 co：让编排代码可以用 generator 顺序执行 Promise */
+    function co(genFn) {
+        return new Promise(function (resolve) {
+            var it;
+            try { it = genFn(); } catch (e) { resolve({ failed: true, error: e }); return; }
+            function step(method, arg) {
+                var r;
+                try { r = it[method](arg); } catch (e) { resolve({ failed: true, error: e }); return; }
+                if (r.done) { resolve(r.value); return; }
+                var v = r.value;
+                // 支持“生成器委托”：yield 一个生成器时自动执行完再回填结果
+                if (v && typeof v.next === 'function' && typeof v.throw === 'function') {
+                    co(function () { return v; }).then(
+                        function (x) { step('next', x); },
+                        function (e) { step('throw', e); }
+                    );
+                    return;
+                }
+                Promise.resolve(v).then(function (x) { step('next', x); },
+                    function (e) { step('throw', e); });
+            }
+            step('next', undefined);
+        });
+    }
+
+    // ---------------------------------------------------------------------
+    // 7. RPC 层（复用游戏自身连接 / 加密 / 序号）
+    // ---------------------------------------------------------------------
+    function getNetControl() {
+        if (state.netControl && typeof state.netControl.sendMsg === 'function') { return state.netControl; }
+        try {
+            var oopsNs = state.modules[MOD_OOPS];
+            if (oopsNs && oopsNs.oops && oopsNs.oops.netWebSocket) {
+                setNetControl(oopsNs.oops.netWebSocket, 'oops.netWebSocket');
+            }
+            if (!state.netControl) {
+                for (var i = 0; i < state.moduleIds.length; i++) {
+                    var ns = state.modules[state.moduleIds[i]];
+                    if (ns && ns.netWebSocket && typeof ns.netWebSocket.sendMsg === 'function') {
+                        setNetControl(ns.netWebSocket, 'scan:' + state.moduleIds[i]);
+                        break;
+                    }
+                }
+            }
+        } catch (e) { }
+        return state.netControl;
+    }
+
+    function getNetChannel(nc) {
+        try {
+            var channels = nc && nc._channels;
+            if (channels) {
+                return (typeof channels.get === 'function' ? channels.get(0) : channels[0]) || null;
+            }
+        } catch (e) { }
+        return null;
+    }
+
+    function netReady() {
+        var nc = getNetControl();
+        if (!nc) { return false; }
+        try {
+            if (typeof nc.isNetWorking === 'function' && !nc.isNetWorking(0)) { return false; }
+            if (nc._channels) {
+                var ch = getNetChannel(nc);
+                if (!ch) { return false; }
+                var socket = ch._socket;
+                if (socket && typeof socket.readyState === 'number' && socket.readyState !== 1) { return false; }
+            }
+            return true;
+        } catch (e) { return false; }
+    }
+
+    function rpc(service, method, payload, decoder, label) {
+        var cfg = state.cfg;
+        return new Promise(function (resolve) {
+            var nc = getNetControl();
+            var settled = false;
+            var timer = null;
+            function done(v) { if (settled) { return; } settled = true; if (timer !== null) { clearTimeout(timer); } resolve(v); }
+            if (!netReady()) {
+                done({ ok: false, error: '网络未就绪（游戏未登录完成或连接未建立）', label: label, notReady: true });
+                return;
+            }
+            var ch = getNetChannel(nc);
+            var seqBefore = (ch && typeof ch.clientSeq === 'number') ? ch.clientSeq : null;
+            try {
+                timer = setTimeout(function () { done({ ok: false, error: '请求超时', label: label }); }, cfg.rpcTimeoutMs || 15000);
+            } catch (e) { }
+            var cb = function (msg) {
+                if (settled) { return; }
+                try {
+                    var meta = msg && msg.meta;
+                    var code = meta ? Number(meta.error_code || 0) : 0;
+                    var errMsg = meta ? String(meta.error_message || '') : '';
+                    if (code !== 0) {
+                        done({ ok: false, code: code, error: errMsg || ('服务器错误码 ' + code), label: label });
+                        return;
+                    }
+                    var body = PB.toBytes(msg && msg.body);
+                    var data = null;
+                    if (decoder && body && body.length) { data = decoder(body); }
+                    done({ ok: true, code: 0, data: data, label: label });
+                } catch (e) {
+                    done({ ok: false, error: '回包解析失败: ' + (e && e.message ? e.message : e), label: label });
+                }
+            };
+            var ret;
+            try {
+                ret = nc.sendMsg(payload, method, cb, service);
+            } catch (e) {
+                done({ ok: false, error: '发送异常: ' + (e && e.message ? e.message : e), label: label });
+                return;
+            }
+            if (settled) { return; }
+            // 游戏发送成功后也会返回 false；序列号递增表明数据包已发送。
+            if (seqBefore !== null && !(ch.clientSeq > seqBefore) && ret === false) {
+                done({ ok: false, error: '网络发送未成功（连接未就绪或服务器暂不可用）', label: label, notReady: true });
+            }
+        });
+    }
+
+    /** 封装单个业务动作：随机延迟 + 统一成功/失败上报 */
+    function* act(label, service, method, payload, decoder) {
+        if (state.tripped) { return { ok: false, skipped: true }; }
+        var cfg = state.cfg;
+        yield sleep(randInt(cfg.delayMin, cfg.delayMax));
+        if (state.tripped) { return { ok: false, skipped: true }; }
+        var r = yield rpc(service, method, payload, decoder, label);
+        if (r && r.ok) { noteOk(); } else { noteError(label, r); }
+        return r || { ok: false };
+    }
+
+    function noteOk() {
+        state.consecutiveErrors = 0;
+        state.tripped = false;
+    }
+
+    function noteError(label, r) {
+        state.consecutiveErrors++;
+        var msg = (r && (r.error || r.message)) || '未知错误';
+        warn(label + ' 失败：' + msg);
+        var cfg = state.cfg;
+        if (!state.tripped && state.consecutiveErrors >= (cfg.errorThreshold || 5)) {
+            state.tripped = true;
+            warn('连续错误达到 ' + state.consecutiveErrors + ' 次，已自动暂停巡检（熔断保护）');
+            stopLoop('熔断暂停');
+        }
+    }
+
+    var SVC = {
+        plant: 'gamepb.plantpb.PlantService',
+        item: 'gamepb.itempb.ItemService',
+        shop: 'gamepb.shoppb.ShopService',
+        task: 'gamepb.taskpb.TaskService',
+        animal: 'gamepb.animalpb.AnimalService',
+        ranch: 'gamepb.animalpb.RanchService',
+        homestead: 'gamepb.homesteadpb.HomesteadService',
+        feedMachine: 'gamepb.homesteadpb.FeedMachineService',
+        mall: 'gamepb.mallpb.MallService',
+        share: 'gamepb.sharepb.ShareService',
+        mysteryShop: 'gamepb.mysteryshoppb.MysteryShopService'
+    };
+
+    var SCENE_OLD_FARM = 1;
+    var SCENE_BIG_FARM = 2;
+    var SHOP_TYPE_SEED = 2;
+    var SHOP_TYPE_CUB = 5;
+    var DAY_SHARE_ID = 1;
+    var TASK_TYPE_FARM_DAILY = 2;
+    var TASK_TYPE_RANCH_DAILY = 5;
+    var PHASE_MATURE = 6;
+    var PHASE_DEAD = 7;
+    var HARVEST_OP_SHELVES = 2;
+    var HARVEST_OP_ANIMALS = 3;
+    var BUCKET_ORGANIC = 1;
+
+    // ---------------------------------------------------------------------
+    // 8. 农场动作
+    // ---------------------------------------------------------------------
+    function addUniqueId(ids, id) {
+        if (ids.indexOf(id) < 0) { ids.push(id); }
+    }
+
+    function classifyLands(lands) {
+        var ids = { harvestIds: [], deadIds: [], waterIds: [], weedIds: [], insectIds: [], emptyIds: [] };
+        for (var i = 0; i < lands.length; i++) {
+            var L = lands[i];
+            if (!L || !L.unlocked) { continue; }
+            if (!L.plant || !L.plant.id) { addUniqueId(ids.emptyIds, L.id); continue; }
+            var phase = L.plant.phase;
+            if (phase === PHASE_MATURE) { addUniqueId(ids.harvestIds, L.id); }
+            else if (phase === PHASE_DEAD) { addUniqueId(ids.deadIds, L.id); }
+            else if (phase >= 1 && phase <= 5) {
+                if (L.plant.dryNum > 0) { addUniqueId(ids.waterIds, L.id); }
+                if (L.plant.weedOwners && L.plant.weedOwners.length) { addUniqueId(ids.weedIds, L.id); }
+                if (L.plant.insectOwners && L.plant.insectOwners.length) { addUniqueId(ids.insectIds, L.id); }
+            }
+        }
+        return ids;
+    }
+
+    function* farmCycle(summary) {
+        var cfg = state.cfg;
+        var refreshNeeded = false;
+        var all = yield act('读取农田状态', SVC.plant, 'AllLands', ENC.allLands(0), DEC.allLands);
+        if (!all.ok) { return; }
+        var lands = (all.data && all.data.lands) || [];
+        state.latestLands = lands;
+        summary.lands = lands.length;
+        if (!lands.length) { warn('未取到任何农田数据，跳过农场处理'); return; }
+
+        var landsById = Object.create(null);
+        lands.forEach(function (land) { landsById[land.id] = land; });
+        var ids = classifyLands(lands);
+        var harvestIds = ids.harvestIds, deadIds = ids.deadIds, emptyIds = ids.emptyIds;
+        var waterIds = ids.waterIds, weedIds = ids.weedIds, insectIds = ids.insectIds;
+        var harvestItems = [];
+        if (cfg.farm.harvest && harvestIds.length) {
+            var hr = yield act('收获成熟作物 x' + harvestIds.length, SVC.plant, 'Harvest', ENC.harvest(harvestIds, 0), DEC.harvest);
+            if (hr.ok) {
+                harvestItems = (hr.data && hr.data.items) || [];
+                summary.harvested += harvestIds.length;
+                var got = [];
+                for (var k = 0; k < harvestItems.length; k++) { got.push(harvestItems[k].id + 'x' + harvestItems[k].count); }
+                log('收获完成，获得物品数 ' + harvestItems.length + (got.length ? '（' + got.slice(0, 6).join(',') + '）' : ''));
+                if ((cfg.farm.removeDead || cfg.farm.plant) && !state.tripped) {
+                    var refreshed = yield act('读取收获后农田状态', SVC.plant, 'AllLands', ENC.allLands(0), DEC.allLands);
+                    if (refreshed.ok && refreshed.data && refreshed.data.lands && refreshed.data.lands.length) {
+                        refreshed.data.lands.forEach(function (land) { landsById[land.id] = land; });
+                        state.latestLands = Object.keys(landsById).map(function (id) { return landsById[id]; });
+                        var updated = classifyLands(refreshed.data.lands);
+                        updated.deadIds.forEach(function (id) { addUniqueId(deadIds, id); });
+                        updated.emptyIds.forEach(function (id) { addUniqueId(emptyIds, id); });
+                    }
+                }
+            }
+        }
+
+        if (cfg.farm.removeDead && deadIds.length) {
+            var rr = yield act('铲除枯萎作物 x' + deadIds.length, SVC.plant, 'RemovePlant', ENC.landIds(deadIds), DEC.landChange);
+            if (rr.ok) {
+                summary.removed += deadIds.length;
+                refreshNeeded = true;
+                deadIds.forEach(function (id) { addUniqueId(emptyIds, id); });
+            }
+        }
+
+        if (cfg.farm.care) {
+            if (waterIds.length) {
+                var wr = yield act('浇水 x' + waterIds.length, SVC.plant, 'WaterLand', ENC.landIds(waterIds), DEC.landChange);
+                if (wr.ok) { summary.watered += waterIds.length; }
+            }
+            if (weedIds.length) {
+                var wdr = yield act('除草 x' + weedIds.length, SVC.plant, 'WeedOut', ENC.landIds(weedIds), DEC.landChange);
+                if (wdr.ok) { summary.weeded += weedIds.length; }
+            }
+            if (insectIds.length) {
+                var ir = yield act('捉虫 x' + insectIds.length, SVC.plant, 'Insecticide', ENC.landIds(insectIds), DEC.landChange);
+                if (ir.ok) { summary.insect += insectIds.length; }
+            }
+        }
+
+        if (state.tripped) { return; }
+        if (cfg.farm.plant && emptyIds.length) {
+            var plantedIds = yield farmPlant(emptyIds, landsById);
+            summary.planted += plantedIds.length;
+            if (plantedIds.length) { refreshNeeded = true; }
+        }
+
+        if (cfg.farm.sell && harvestItems.length && harvestItems[0].id) {
+            var sellItems = [];
+            for (var s = 0; s < harvestItems.length; s++) {
+                if (harvestItems[s].id && harvestItems[s].count > 0) { sellItems.push({ id: harvestItems[s].id, count: harvestItems[s].count }); }
+            }
+            if (sellItems.length) {
+                var sr = yield act('出售本次收获果实 x' + sellItems.length, SVC.item, 'Sell', ENC.sell(sellItems), DEC.sell);
+                if (sr.ok) { summary.sold += sellItems.length; }
+            }
+        }
+        if (refreshNeeded && !state.tripped) {
+            var latest = yield act('读取铲除或补种后农田状态', SVC.plant, 'AllLands', ENC.allLands(0), DEC.allLands);
+            if (latest.ok && latest.data && latest.data.lands.length) { state.latestLands = latest.data.lands; }
+        }
+    }
+
+    function getConfigFactory() {
+        var oops = state.modules[MOD_OOPS];
+        var cf = oops && oops.oops && oops.oops.configFactory;
+        if (cf && typeof cf.getConfig === 'function') { return cf; }
+        var ids = state.moduleIds;
+        for (var i = 0; i < ids.length; i++) {
+            var ns = state.modules[ids[i]];
+            cf = ns.oops && ns.oops.configFactory;
+            if (cf && typeof cf.getConfig === 'function') { return cf; }
+            cf = ns.configFactory;
+            if (cf && typeof cf.getConfig === 'function') { return cf; }
+        }
+        return null;
+    }
+
+    function getTable(name) {
+        var cf = getConfigFactory();
+        return cf && typeof cf.getConfig === 'function' ? cf.getConfig(name) : null;
+    }
+
+    function getAllTableRows(table) {
+        if (!table) { return []; }
+        var rows = (typeof table.getAllConfigs === 'function' && table.getAllConfigs()) || table._configs || table.configs;
+        if (!rows) { return []; }
+        if (Array.isArray(rows)) { return rows; }
+        if (typeof rows.values === 'function') { return Array.from(rows.values()); }
+        return Object.keys(rows).map(function (key) { return rows[key]; });
+    }
+
+    function getTableRow(table, id) {
+        if (!table) { return null; }
+        if (typeof table.getConfig === 'function') { return table.getConfig(id); }
+        var rows = table._configs || table.configs;
+        if (rows && typeof rows.get === 'function') { return rows.get(id) || rows.get(String(id)); }
+        if (rows && !Array.isArray(rows) && rows[id]) { return rows[id]; }
+        return getAllTableRows(table).find(function (row) { return row && Number(row.id) === id; });
+    }
+
+    function getSeedInfo(itemId, catalogMap) {
+        var itemCfg = getTableRow(getTable('ItemInfo'), itemId);
+        var plantTable = getTable('Plant');
+        var plantCfg;
+        if (plantTable) {
+            var cache = state.plantIndex;
+            if (!cache || cache.table !== plantTable || !cache.hasRows) {
+                var bySeed = Object.create(null);
+                var rows = getAllTableRows(plantTable);
+                rows.forEach(function (p) {
+                    var id = p && Number(p.seed_id || p.seedId);
+                    if (id > 0) { bySeed[id] = p; }
+                });
+                cache = state.plantIndex = { table: plantTable, bySeed: bySeed, hasRows: rows.length > 0 };
+            }
+            plantCfg = cache.bySeed[itemId] || getTableRow(plantTable, itemId);
+            // Plant is normally indexed by plant ID, not by seed ID.
+            if (plantCfg && (plantCfg.seed_id || plantCfg.seedId) &&
+                Number(plantCfg.seed_id || plantCfg.seedId) !== itemId) { plantCfg = null; }
+        }
+        var phases = plantCfg && plantCfg.grow_phases;
+        var growSeconds = typeof phases === 'string' ? phases.split(';').reduce(function (total, part) {
+            return total + (Number(part.split(':')[1]) || 0);
+        }, 0) : 0;
+        return {
+            itemId: itemId, name: itemCfg && itemCfg.name, level: itemCfg && Number(itemCfg.level),
+            valid: !!((itemCfg && Number(itemCfg.type) === 5) || plantCfg || catalogMap[itemId]),
+            growSeconds: growSeconds, isMultiLand: !!(plantCfg && Number(plantCfg.size) > 1),
+            landLevelNeed: Number((plantCfg && plantCfg.land_level_need) || 0)
+        };
+    }
+
+    function* loadBagMap(sceneId) {
+        var bagMap = Object.create(null);
+        function merge(items) {
+            items.forEach(function (item) {
+                if (item.id > 0 && item.count > 0) {
+                    bagMap[item.id] = Math.max(bagMap[item.id] || 0, item.count);
+                }
+            });
+        }
+        var bag = yield rpc(SVC.item, 'Bag', ENC.empty(), DEC.bag, '读取背包');
+        if (bag.ok && bag.data) { merge(bag.data.items); }
+        var sceneBag = yield rpc(SVC.item, 'GetBag', ENC.getBag(sceneId), DEC.getBag, '读取场景背包');
+        if (sceneBag.ok && sceneBag.data) { merge(sceneBag.data.items); }
+        else if (!sceneBag.ok) { warn('读取场景背包失败，继续使用普通背包：' + sceneBag.error); }
+        return bagMap;
+    }
+
+    function* loadShopCatalog(sceneId, shopType) {
+        var profiles = yield rpc(SVC.shop, 'ShopProfiles', ENC.shopProfiles(sceneId), DEC.shopProfiles, '读取商店列表');
+        if (!profiles.ok || !profiles.data) { return []; }
+        var list = profiles.data.profiles;
+        var shop = list.find(function (p) { return p.shopType === shopType && p.shopId > 0; });
+        if (!shop && shopType === SHOP_TYPE_SEED) {
+            shop = list.find(function (p) { return p.shopId > 0 && /种子|seed/i.test(p.name); });
+        }
+        if (!shop) { return []; }
+        var info = yield rpc(SVC.shop, 'ShopInfo', ENC.shopInfo(shop.shopId), DEC.shopInfo, '读取商店商品');
+        if (!info.ok || !info.data) { return []; }
+        var now = ts();
+        return info.data.goods.map(function (it) {
+            var price = it.price;
+            if (it.discountPrice > 0 && it.discountStart > 0 && it.discountEnd > 0 && now >= it.discountStart && now <= it.discountEnd) {
+                price = it.discountPrice;
+            }
+            return {
+                goodsId: it.goodsId, itemId: it.itemId, price: price, limitCount: it.limitCount,
+                boughtNum: it.boughtNum, unlocked: it.unlocked
+            };
+        });
+    }
+
+    function remainLimit(goods) {
+        return goods.limitCount > 0 ? Math.max(0, goods.limitCount - goods.boughtNum) : Infinity;
+    }
+
+    function canBuy(goods) {
+        return goods.goodsId > 0 && goods.itemId > 0 && goods.unlocked !== false && remainLimit(goods) > 0;
+    }
+
+    function byHighestPrice(a, b) { return b.price - a.price || a.goodsId - b.goodsId; }
+
+    function pickBest24hSeed(catalog) {
+        var candidates = catalog.filter(function (c) { return canBuy(c) && !c.seed.isMultiLand; });
+        var exact = candidates.filter(function (c) { return c.seed.growSeconds >= 82800 && c.seed.growSeconds <= 90000; });
+        if (exact.length) { return exact.sort(byHighestPrice)[0]; }
+        var known = candidates.filter(function (c) { return c.seed.growSeconds > 0; });
+        if (known.length) {
+            log('种子商店无可购买的24h种子，选择生长时间最接近24h的种子');
+            return known.sort(function (a, b) {
+                return Math.abs(a.seed.growSeconds - 86400) - Math.abs(b.seed.growSeconds - 86400) || byHighestPrice(a, b);
+            })[0];
+        }
+        if (candidates.length) { warn('种子生长时间未知（Plant表无可用数据），改买最贵的已解锁种子'); }
+        return candidates.sort(byHighestPrice)[0];
+    }
+
+    function compatibleLands(ids, seed, landsById) {
+        return ids.filter(function (id) {
+            var land = landsById && landsById[id];
+            return !land || land.level == null || land.level >= seed.landLevelNeed;
+        });
+    }
+
+    function* plantSeed(seed, landIds) {
+        if (!landIds.length || state.tripped) { return []; }
+        var cfg = state.cfg;
+        var label = '补种（种子 ' + seed.itemId + '）';
+        var groups = landIds.map(function (id) { return { seedId: seed.itemId, landIds: [id] }; });
+        var probeSingle = !state.plantSingleMode && landIds.length > 1;
+        var r;
+        if (probeSingle) {
+            yield sleep(randInt(cfg.delayMin, cfg.delayMax));
+            if (state.tripped) { return []; }
+            r = yield rpc(SVC.plant, 'Plant', ENC.plant(groups), DEC.landChange, label);
+            if (r.ok) {
+                noteOk();
+                log('补种完成：' + landIds.length + ' 块地，种子物品 ID ' + seed.itemId);
+                return landIds;
+            }
+            if (r.notReady || !r.code) { noteError(label, r); return []; }
+        }
+
+        var plantedIds = [];
+        for (var i = 0; i < groups.length && !state.tripped; i++) {
+            // 批量业务错误后立即探测首块地，其余单地请求短间隔发送。
+            if (!probeSingle || i > 0) {
+                yield sleep(randInt(Math.min(cfg.delayMin, 220), Math.min(cfg.delayMax, 420)));
+                if (state.tripped) { break; }
+            }
+            r = yield rpc(SVC.plant, 'Plant', ENC.plant([groups[i]]), DEC.landChange, label);
+            if (r.ok) {
+                noteOk();
+                plantedIds.push(landIds[i]);
+                if (probeSingle && i === 0) {
+                    state.plantSingleMode = true;
+                    log('批量补种被拒绝，已切换为单地补种');
+                }
+            } else if (r.notReady || !r.code) {
+                noteError(label + ' 地块 ' + landIds[i], r);
+                break;
+            } else if (i === 0) {
+                warn('跳过不可种植种子 ' + seed.itemId + '：' + r.error);
+                return [];
+            } else {
+                warn('跳过无法补种的地块 ' + landIds[i] + '（种子 ' + seed.itemId + '）：' + r.error);
+            }
+        }
+        if (plantedIds.length) { log('补种完成：' + plantedIds.length + ' 块地，种子物品 ID ' + seed.itemId); }
+        return plantedIds;
+    }
+
+    function* farmPlant(emptyLandIds, landsById) {
+        var cfg = state.cfg;
+        var bagMap = yield loadBagMap(SCENE_OLD_FARM);
+        var catalog = yield loadShopCatalog(SCENE_OLD_FARM, SHOP_TYPE_SEED);
+        var catalogMap = Object.create(null);
+        catalog.forEach(function (c) { catalogMap[c.itemId] = c; });
+        catalog.forEach(function (c) { c.seed = getSeedInfo(c.itemId, catalogMap); });
+        var remaining = emptyLandIds.slice();
+        // Use lower-level plots first for seeds that can grow on either level.
+        remaining.sort(function (a, b) {
+            return Number((landsById[a] || {}).level || 0) - Number((landsById[b] || {}).level || 0);
+        });
+        var fixed = cfg.plantStrategy === 'fixed' && cfg.seedId > 0;
+        var owned = Object.keys(bagMap).map(function (id) { return getSeedInfo(Number(id), catalogMap); })
+            .filter(function (seed) {
+                return (fixed ? seed.itemId === cfg.seedId : seed.valid) && !seed.isMultiLand &&
+                    compatibleLands(remaining, seed, landsById).length;
+            });
+        if (!owned.length && !catalog.length) {
+            warn('没有可用种子：背包物品数 ' + Object.keys(bagMap).length +
+                ' / ItemInfo表 ' + getAllTableRows(getTable('ItemInfo')).length +
+                ' / Plant表 ' + getAllTableRows(getTable('Plant')).length + ' / 商店商品数 0');
+        }
+        var plantedIds = [];
+        if (cfg.plantStrategy !== 'buy') {
+            owned.sort(function (a, b) {
+                return ((catalogMap[b.itemId] || {}).price || 0) - ((catalogMap[a.itemId] || {}).price || 0) ||
+                    b.growSeconds - a.growSeconds || bagMap[b.itemId] - bagMap[a.itemId] || a.itemId - b.itemId;
+            });
+            for (var i = 0; i < owned.length && remaining.length && !state.tripped; i++) {
+                var seed = owned[i];
+                var batch = compatibleLands(remaining, seed, landsById).slice(0, bagMap[seed.itemId]);
+                var done = yield plantSeed(seed, batch);
+                if (done.length) {
+                    plantedIds = plantedIds.concat(done);
+                    remaining = remaining.filter(function (id) { return done.indexOf(id) < 0; });
+                }
+            }
+        }
+        if (!remaining.length || state.tripped || (fixed && bagMap[cfg.seedId] > 0)) { return plantedIds; }
+        var compatible = catalog.filter(function (c) { return compatibleLands(remaining, c.seed, landsById).length; });
+        var chosen = fixed ? compatible.find(function (c) {
+            return c.itemId === cfg.seedId && canBuy(c) && !c.seed.isMultiLand;
+        }) : pickBest24hSeed(compatible);
+        if (!chosen) {
+            if (fixed) { warn('指定种子不可购买或不适合当前空地：' + cfg.seedId); }
+            return plantedIds;
+        }
+        var target = compatibleLands(remaining, chosen.seed, landsById);
+        var want = Math.min(target.length, remainLimit(chosen));
+        var grow = chosen.seed.growSeconds;
+        var label = fixed ? '购买指定种子' : (grow >= 82800 && grow <= 90000 ? '购买最贵24h种子' : '购买替代种子');
+        var buy = yield act(label + ' goods=' + chosen.goodsId + ' item=' + chosen.itemId +
+            ' 价格=' + chosen.price + (grow > 0 ? ' (' + (grow / 3600).toFixed(1) + 'h)' : ' (时长未知)') + ' x' + want,
+            SVC.shop, 'BuyGoods', ENC.buyGoods(chosen.goodsId, want, chosen.price), DEC.buyGoods);
+        if (buy.ok && !state.tripped) {
+            plantedIds = plantedIds.concat(yield plantSeed(chosen.seed, target.slice(0, want)));
+        }
+        return plantedIds;
+    }
+
+    // ---------------------------------------------------------------------
+    // 9. 任务（农场 / 牧场共用 TaskService）
+    // ---------------------------------------------------------------------
+    function* claimTasks(sceneId, taskType, label, summary) {
+        var ti = yield act('读取' + label + '任务', SVC.task, 'TaskInfo', ENC.taskInfo(sceneId), DEC.taskInfo);
+        if (!ti.ok) { return 0; }
+        var tasks = (ti.data && ti.data.tasks) || [];
+        var ids = [];
+        for (var i = 0; i < tasks.length; i++) {
+            var t = tasks[i];
+            if (t.taskType !== taskType) { continue; }
+            if (t.claimed) { continue; }
+            if (!t.unlocked) { continue; }
+            if (t.totalProgress > 0 && t.progress < t.totalProgress) { continue; }
+            ids.push(t.id);
+        }
+        var claimed = 0;
+        if (ids.length) {
+            var batch = yield act('领取' + label + '任务奖励 x' + ids.length, SVC.task, 'BatchClaimTaskReward', ENC.batchClaim(ids), DEC.taskClaim);
+            if (batch.ok) {
+                claimed = ids.length;
+            } else {
+                for (var k = 0; k < ids.length && !state.tripped; k++) {
+                    var one = yield act('领取' + label + '任务 id=' + ids[k], SVC.task, 'ClaimTaskReward', ENC.claimTask(ids[k]), DEC.taskClaim);
+                    if (one.ok) { claimed++; }
+                }
+            }
+        }
+        return claimed;
+    }
+
+    function* claimFarmActive(summary) {
+        var ti = yield act('读取农场活跃度', SVC.task, 'TaskInfo', ENC.taskInfo(SCENE_OLD_FARM), DEC.taskInfo);
+        if (!ti.ok || !ti.data) { return; }
+        var actives = ti.data.actives || [];
+        var points = [];
+        for (var i = 0; i < actives.length; i++) {
+            var a = actives[i];
+            if (a.type !== 1) { continue; }
+            for (var j = 0; j < a.rewards.length; j++) {
+                var rw = a.rewards[j];
+                if (rw.status === 1 && a.progress >= rw.needProgress) { points.push(rw.pointId); }
+            }
+        }
+        if (!points.length) { return; }
+        var res = yield act('领取农场活跃度宝箱 x' + points.length, SVC.task, 'ClaimDailyReward', ENC.claimDaily(1, points), DEC.taskClaim);
+        if (res.ok) { summary.activeChests += points.length; }
+    }
+
+    // ---------------------------------------------------------------------
+    // 10. 牧场动作
+    // ---------------------------------------------------------------------
+    function* ranchCycle(summary) {
+        var hostGid = resolveHostGid();
+        var cfg = state.cfg;
+        var detail = yield act('读取牧场详情', SVC.animal, 'GetRanchDetail',
+            ENC.ranchDetail(0, state.ranchInstIds), DEC.ranchDetail);
+        if (!detail.ok) {
+            if (!state.tripped) {
+                warn('读取牧场失败（可能尚未解锁牧场，需 25 级）：' + (detail.error || ''));
+            }
+            return;
+        }
+        var ranches = (detail.data && detail.data.ranches) || [];
+        state.latestRanches = ranches;
+        if (!ranches.length) {
+            warn('未取到牧场数据：可能尚未解锁牧场（需 25 级）或未进入牧场场景，已跳过牧场处理');
+            return;
+        }
+        for (var i = 0; i < ranches.length; i++) { mergeRanchIds([ranches[i].ranchInstId]); }
+        var totalAnimals = 0, totalShelves = 0;
+        for (var r = 0; r < ranches.length; r++) {
+            totalAnimals += (ranches[r].animals || []).length;
+            totalShelves += (ranches[r].shelves || []).length;
+        }
+        summary.ranchRanches = ranches.length;
+        summary.ranchAnimals = totalAnimals;
+        log('牧场：棚舍 ' + ranches.length + ' 个，动物 ' + totalAnimals + ' 只，货架 ' + totalShelves + ' 个');
+
+        var harvestedAnimals = false;
+        if (cfg.ranch.harvest) {
+            var animalRanchIds = [], shelfRanchIds = [];
+            var animalCount = 0, shelfCount = 0;
+            for (var r2 = 0; r2 < ranches.length; r2++) {
+                var rr = ranches[r2];
+                var animals = rr.animals || [];
+                for (var a = 0; a < animals.length; a++) {
+                    if (animals[a].canHarvest === true) {
+                        addUniqueId(animalRanchIds, rr.ranchInstId);
+                        animalCount++;
+                    }
+                }
+                var shelves = rr.shelves || [];
+                for (var s = 0; s < shelves.length; s++) {
+                    if (shelves[s].canCollect === true) {
+                        addUniqueId(shelfRanchIds, rr.ranchInstId);
+                        shelfCount++;
+                    }
+                }
+            }
+            if (animalRanchIds.length) {
+                var ah = yield act('收获动物 x' + animalCount, SVC.animal, 'HarvestRanch',
+                    ENC.harvestRanch(HARVEST_OP_ANIMALS, animalRanchIds, null, null), DEC.ranchChange);
+                if (ah.ok) {
+                    summary.ranchHarvested += animalCount;
+                    harvestedAnimals = true;
+                }
+            }
+            if (shelfRanchIds.length) {
+                var sh = yield act('收取货架产物 x' + shelfCount, SVC.animal, 'HarvestRanch',
+                    ENC.harvestRanch(HARVEST_OP_SHELVES, shelfRanchIds, null, null), DEC.ranchChange);
+                if (sh.ok) { summary.ranchHarvested += shelfCount; }
+            }
+            if (!animalRanchIds.length && !shelfRanchIds.length) { log('牧场暂无可收获的动物或货架产物'); }
+        }
+
+        if (state.tripped) { return; }
+        var freshForPlacement = true;
+        if (summary.ranchHarvested > 0) {
+            var refreshed = yield act('读取收获后牧场详情', SVC.animal, 'GetRanchDetail',
+                ENC.ranchDetail(0, state.ranchInstIds), DEC.ranchDetail);
+            var hasFreshRanches = !!(refreshed.ok && refreshed.data && refreshed.data.ranches.length);
+            freshForPlacement = !harvestedAnimals || hasFreshRanches;
+            if (hasFreshRanches) { state.latestRanches = ranches = refreshed.data.ranches; }
+        }
+        if (state.tripped) { return; }
+        if (freshForPlacement && cfg.ranch.place !== false) {
+            yield ranchPlaceAnimals(ranches, summary, hostGid);
+        }
+        if (state.tripped) { return; }
+        if (cfg.ranch.cleanStroke) {
+            var hazardRanchIds = [];
+            for (var r3 = 0; r3 < ranches.length; r3++) {
+                if ((ranches[r3].hazards || []).length > 0) { hazardRanchIds.push(ranches[r3].ranchInstId); }
+            }
+            if (hazardRanchIds.length) {
+                var cl = yield act('清扫牧场 x' + hazardRanchIds.length, SVC.ranch, 'CleanAllRanch',
+                    ENC.cleanAllRanch(hostGid || 0, hazardRanchIds), DEC.ranchChange);
+                if (cl.ok) { summary.ranchCleaned += hazardRanchIds.length; }
+            }
+            // 仅抚摸本账号尚未抚摸过的可抚摸动物
+            var strokeTargets = [];
+            for (var r4 = 0; r4 < ranches.length && strokeTargets.length < (cfg.maxStrokes || 8); r4++) {
+                var rn = ranches[r4];
+                var list = rn.animals || [];
+                for (var a2 = 0; a2 < list.length && strokeTargets.length < (cfg.maxStrokes || 8); a2++) {
+                    var an = list[a2];
+                    if (an.strokable === true && (!hostGid || an.strokedGids.indexOf(hostGid) < 0)) {
+                        strokeTargets.push({ ranch_inst_id: rn.ranchInstId, animal_inst_id: an.animalInstId });
+                    }
+                }
+            }
+            if (strokeTargets.length) {
+                if (!hostGid || hostGid <= 0) {
+                    log('未获取到账号 GID，跳过抚摸动物');
+                } else {
+                    for (var st = 0; st < strokeTargets.length && !state.tripped; st++) {
+                        var sr = yield act('抚摸动物 x1', SVC.ranch, 'StrokeAnimal',
+                            ENC.strokeAnimal(hostGid, strokeTargets[st]), DEC.stroke);
+                        if (sr.ok) {
+                            summary.ranchStroked++;
+                            if (sr.data && sr.data.remainingTimes === 0) { break; }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!state.tripped && cfg.ranch.feed) {
+            yield ranchFeed(ranches, summary, hostGid);
+        }
+        if (summary.ranchPlaced > 0 && !state.tripped) {
+            var latest = yield act('读取补养后牧场详情', SVC.animal, 'GetRanchDetail',
+                ENC.ranchDetail(0, state.ranchInstIds), DEC.ranchDetail);
+            if (latest.ok && latest.data && latest.data.ranches.length) { state.latestRanches = latest.data.ranches; }
+        }
+    }
+
+    function makeCubResolver() {
+        var helper = state.animalConfigHelper;
+        var animalTable = getTable('MCAnimalConfig');
+        var animalsById = Object.create(null), cubsById = Object.create(null);
+        var rows = helper && typeof helper.getAllAnimals === 'function' ? helper.getAllAnimals() : null;
+        if (!rows || !rows.length) { rows = getAllTableRows(animalTable); }
+        rows.forEach(function (animal) {
+            if (!animal || !(Number(animal.id) > 0)) { return; }
+            animalsById[animal.id] = animal;
+            if (Number(animal.cub_item_id) > 0) {
+                cubsById[animal.cub_item_id] = { animal: animal, animalId: Number(animal.id), giantCubItemId: 0 };
+            }
+        });
+        function getAnimal(id) { return animalsById[id] || getTableRow(animalTable, id); }
+        getAllTableRows(getTable('MCAnimalMutation')).forEach(function (mutation) {
+            if (!mutation || Number(mutation.mutation_type) !== 1 || !(Number(mutation.giant_cub_item_id) > 0)) { return; }
+            var animalId = Number(mutation.animal_id), animal = getAnimal(animalId);
+            if (animal && animalId > 0) {
+                cubsById[mutation.giant_cub_item_id] = {
+                    animal: animal, animalId: animalId, giantCubItemId: Number(mutation.giant_cub_item_id)
+                };
+            }
+        });
+        return {
+            getAnimal: getAnimal,
+            resolveCub: function (id) {
+                if (helper && typeof helper.resolveCubItem === 'function') {
+                    var cub = helper.resolveCubItem(id);
+                    if (cub && cub.animal && Number(cub.animalId) > 0) {
+                        return {
+                            animal: cub.animal, animalId: Number(cub.animalId),
+                            giantCubItemId: cub.isGiant ? Number(cub.giantCubItemId) || id : 0
+                        };
+                    }
+                }
+                return cubsById[id];
+            }
+        };
+    }
+
+    function normalizeHusbandryType(value) {
+        var raw = value == null ? '' : String(value).trim();
+        var type = Number(raw);
+        if (type > 0 && Math.floor(type) === type) { return type; }
+        var defs = state.mcConfigEnumDef || {};
+        var types = defs.mcHusbandryType || {};
+        var names = defs.mcHusbandryTypeStr || {};
+        if (Number(types[raw]) > 0) { return Number(types[raw]); }
+        var name = raw.toLowerCase();
+        var key = Object.keys(names).find(function (k) {
+            return Number(k) > 0 && String(names[k]).trim().toLowerCase() === name;
+        });
+        if (key) { return Number(key); }
+        if (/coop|禽/.test(name)) { return Number(types.HUSBANDRYTYPE_COOP) || 1; }
+        if (/shed|畜/.test(name)) { return Number(types.HUSBANDRYTYPE_SHED) || 2; }
+        return 0;
+    }
+
+    function ranchAcceptsAnimal(ranch, animal, getAnimal) {
+        var type = Number(ranch.husbandryType);
+        var value = animal && animal.husbandry_type;
+        if (value == null || String(value).trim() === '') { return false; }
+        var candidateType = normalizeHusbandryType(value);
+        if (type > 0 && candidateType > 0) { return type === candidateType; }
+        var existingTypes = (ranch.animals || []).map(function (a) {
+            var cfg = getAnimal(a.animalId);
+            return cfg && cfg.husbandry_type;
+        }).filter(function (v) { return v != null && String(v).trim() !== ''; });
+        return existingTypes.length > 0 && existingTypes.every(function (v) {
+            return String(v).trim().toLowerCase() === String(value).trim().toLowerCase() ||
+                (candidateType > 0 && normalizeHusbandryType(v) === candidateType);
+        });
+    }
+
+    function freeRanchSlots(ranch) {
+        return Math.max(0, ranch.capacity - (ranch.animals || []).length);
+    }
+
+    function* ranchPlaceAnimals(ranches, summary, hostGid) {
+        var targets = ranches.filter(function (r) { return r.ranchInstId > 0 && freeRanchSlots(r) > 0; });
+        if (!targets.length) { return; }
+        var resolver = makeCubResolver();
+        var bagMap = yield loadBagMap(SCENE_BIG_FARM);
+        var catalog;
+        for (var i = 0; i < targets.length && !state.tripped; i++) {
+            var ranch = targets[i], free = freeRanchSlots(ranch), items = [];
+            function compatible(cub) {
+                return cub && ranchAcceptsAnimal(ranch, cub.animal, resolver.getAnimal);
+            }
+            function allocate(cub, count) {
+                for (var n = 0; n < count; n++) {
+                    items.push({ ranch_inst_id: ranch.ranchInstId, animal_id: cub.animalId, giant_cub_item_id: cub.giantCubItemId });
+                }
+                free -= count;
+            }
+            var bagIds = Object.keys(bagMap).sort(function (a, b) { return Number(a) - Number(b); });
+            for (var j = 0; j < bagIds.length && free > 0; j++) {
+                var id = bagIds[j];
+                if (!(bagMap[id] > 0)) { continue; }
+                var cub = resolver.resolveCub(Number(id));
+                if (!compatible(cub)) { continue; }
+                var used = Math.min(free, bagMap[id]);
+                allocate(cub, used);
+                bagMap[id] -= used;
+            }
+            if (free > 0) {
+                if (!catalog) {
+                    catalog = yield loadShopCatalog(SCENE_BIG_FARM, SHOP_TYPE_CUB);
+                    catalog.forEach(function (c) { c.cub = resolver.resolveCub(c.itemId); });
+                    catalog.sort(byHighestPrice);
+                }
+                var best = catalog.find(function (c) { return canBuy(c) && compatible(c.cub); });
+                if (best) {
+                    var want = Math.min(free, remainLimit(best));
+                    var buy = yield act('购买牧场幼崽 goods=' + best.goodsId + ' 价格=' + best.price + ' x' + want,
+                        SVC.shop, 'BuyGoods', ENC.buyGoods(best.goodsId, want, best.price), DEC.buyGoods);
+                    if (buy.ok) {
+                        best.boughtNum += want;
+                        allocate(best.cub, want);
+                    }
+                }
+            }
+            if (!items.length) {
+                warn('棚舍 ' + ranch.ranchInstId + '（畜牧类型 ' + ranch.husbandryType + '）无可确认兼容的幼崽，跳过补养');
+                continue;
+            }
+            if (state.tripped) { return; }
+            var result = yield act('牧场补养 x' + items.length + '（棚舍 ' + ranch.ranchInstId + '）',
+                SVC.animal, 'PlaceAnimal', ENC.placeAnimal(items), DEC.placeAnimal);
+            if (result.ok) {
+                var data = result.data || {};
+                var updated = (data.ranches || []).find(function (r) { return r.ranchInstId === ranch.ranchInstId; });
+                var ops = (data.opResults || []).filter(function (op) { return op.ranchInstId === ranch.ranchInstId; });
+                var placed = updated ? Math.max(0, updated.animals.length - ranch.animals.length) :
+                    ((data.opResults || []).length ? ops.length : items.length);
+                placed = Math.min(placed, items.length);
+                summary.ranchPlaced += placed;
+                log('棚舍 ' + ranch.ranchInstId + ' 补养完成：' + placed + '/' + items.length + ' 只');
+            }
+        }
+    }
+
+    function* ranchFeed(ranches, summary, hostGid) {
+        var cfg = state.cfg;
+        // 1) 对缺草动物使用饲料桶喂食
+        var hungry = [];
+        for (var i = 0; i < ranches.length; i++) {
+            var animals = ranches[i].animals || [];
+            for (var a = 0; a < animals.length; a++) {
+                var an = animals[a];
+                if (an.canFeed && an.grassBlocked) {
+                    hungry.push({ ranch_inst_id: ranches[i].ranchInstId, animal_inst_id: an.animalInstId });
+                }
+            }
+        }
+        if (hungry.length) {
+            var fr = yield act('喂食动物 x' + hungry.length, SVC.animal, 'FeedAnimal',
+                ENC.feedAnimal(hungry, BUCKET_ORGANIC), DEC.ranchChange);
+            if (fr.ok) { summary.ranchFed += hungry.length; }
+        } else {
+            log('牧场暂无需要喂食的动物');
+        }
+
+        if (state.tripped) { return; }
+        // 2) 草料机添草（先取建筑列表，再逐个探测料机详情）
+        var bl = yield rpc(SVC.homestead, 'GetBuildingList', ENC.empty(), DEC.buildingList, '读取牧场建筑');
+        if (!bl.ok || !bl.data) { return; }
+        var buildings = (bl.data.items || []).slice(0, 12);
+        var handled = 0;
+        for (var b = 0; b < buildings.length && handled < 2 && !state.tripped; b++) {
+            var instId = buildings[b].instId;
+            if (!instId) { continue; }
+            var fd = yield rpc(SVC.homestead, 'GetFacilityDetail', ENC.facilityDetail(instId, hostGid || 0), DEC.facilityDetail, '探测草料机');
+            if (!fd.ok || !fd.data || !fd.data.feedMachine) { continue; }
+            var fm = fd.data.feedMachine;
+            if (fm.isOwner === false) { continue; }
+            var needFeed = fm.status === 1 || fm.status === 2 || fm.feedCount <= 0;
+            if (!needFeed) {
+                log('草料机状态正常（余量 ' + fm.feedCount + '），无需添草');
+                handled++;
+                continue;
+            }
+            var add = yield act('草料机添草 x' + (cfg.addFeedCount || 10), SVC.feedMachine, 'AddFeed',
+                ENC.addFeed(instId, cfg.addFeedCount || 10, false, hostGid || 0), DEC.addFeed);
+            if (add.ok) {
+                summary.ranchGrass += (cfg.addFeedCount || 10);
+                handled++;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 11. 福利
+    // ---------------------------------------------------------------------
+    var MALL_SLOTS = [{ slotType: 1, sceneId: 1 }, { slotType: 5, sceneId: 1 }, { slotType: 6, sceneId: 2 }];
+
+    function* claimMallDailyFree(summary) {
+        var attempted = Object.create(null);
+        for (var i = 0; i < MALL_SLOTS.length && !state.tripped; i++) {
+            var slot = MALL_SLOTS[i];
+            var list = yield rpc(SVC.mall, 'GetMallListBySlotType', ENC.mallList(slot.slotType, slot.sceneId), DEC.mallList);
+            if (!list.ok) { warn('读取福利商城 slot=' + slot.slotType + ' 失败：' + list.error); continue; }
+            var products = list.data ? list.data.products : [];
+            for (var j = 0; j < products.length && !state.tripped; j++) {
+                var p = products[j];
+                if (!(p.id > 0) || attempted[p.id] || p.isFree !== true || p.isAvailablePurchase !== true || p.adOnly || p.isOwned) {
+                    continue;
+                }
+                attempted[p.id] = true;
+                yield sleep(randInt(state.cfg.delayMin, state.cfg.delayMax));
+                if (state.tripped) { return; }
+                var claim = yield rpc(SVC.mall, 'Purchase', ENC.purchase(p.id), DEC.purchase);
+                if (claim.ok && (!claim.data || claim.data.success !== false)) {
+                    summary.mallFree++;
+                    log('领取商城免费福利 id=' + p.id + (p.name ? '（' + p.name + '）' : ''));
+                } else { warn('领取商城免费福利 id=' + p.id + ' 失败：' + (claim.error || '商城未确认领取')); }
+            }
+        }
+    }
+
+    function todayStr() {
+        var d = new Date();
+        return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+    }
+
+    function hasClaimedShareInModel() {
+        return state.moduleIds.some(function (id) {
+            var ns = state.modules[id];
+            return [ns.GlobalData, ns.default, ns].some(function (globalData) {
+                var model = globalData && globalData.selfModel;
+                var infos = model && model.shareInfos;
+                var share = infos && (typeof infos.get === 'function' ? infos.get(DAY_SHARE_ID) : infos[DAY_SHARE_ID]);
+                return !!(share && (share.is_claimed === true || share.is_claimed === 1 || share.isClaimed === true));
+            });
+        });
+    }
+
+    function* claimDailyShare(summary) {
+        if (state.lastShareClaimDay === todayStr() || hasClaimedShareInModel()) { return; }
+        var check = yield rpc(SVC.share, 'CheckCanShare', ENC.empty(), DEC.checkCanShare);
+        if (!check.ok) { warn('检查每日分享失败：' + check.error); return; }
+        if (!check.data || !check.data.canShare) {
+            state.lastShareClaimDay = todayStr();
+            log('今日首次分享奖励已领取');
+            return;
+        }
+        if (state.tripped) { return; }
+        var rows = getAllTableRows(getTable('ShareDoc'));
+        var doc = rows.find(function (row) { return row && Number(row.id) > 0 && Number(row.abandon) !== 1; });
+        var docId = doc ? Number(doc.id) : 0;
+        var report = yield rpc(SVC.share, 'ReportShare', ENC.reportShare(DAY_SHARE_ID, docId), null);
+        if (!report.ok) { warn('上报每日分享失败：' + report.error); return; }
+        yield sleep(randInt(state.cfg.delayMin, state.cfg.delayMax));
+        if (state.tripped) { return; }
+        var claim = yield rpc(SVC.share, 'ClaimShareReward', ENC.claimShare(DAY_SHARE_ID), DEC.claimShare);
+        if (!claim.ok) { warn('领取每日分享奖励失败：' + claim.error); return; }
+        state.lastShareClaimDay = todayStr();
+        summary.shareClaimed++;
+        log('领取每日首次分享奖励：' + (claim.data ? claim.data.rewards.length : 0) + ' 项物品');
+    }
+
+    function* mysteryShopCycle(summary) {
+        var res = yield rpc(SVC.mysteryShop, 'GetActiveNPC', ENC.empty(), DEC.activeNPC);
+        if (!res.ok) { warn('查询神秘商人失败：' + res.error); return; }
+        if (!res.data || !res.data.present) { return; }
+        var seen = Object.create(null);
+        var cards = res.data.cards.filter(function (c) {
+            if (c.purchased || !(c.goodsId > 0) || seen[c.goodsId]) { return false; }
+            seen[c.goodsId] = true;
+            return true;
+        });
+        if (!cards.length) { log('神秘商人在场，但商品已全部买完'); return; }
+        for (var i = 0; i < cards.length && !state.tripped; i++) {
+            var card = cards[i];
+            yield sleep(randInt(state.cfg.delayMin, state.cfg.delayMax));
+            if (state.tripped) { return; }
+            var buy = yield rpc(SVC.mysteryShop, 'Buy', ENC.mysteryBuy(card.goodsId), DEC.mysteryBuy);
+            if (buy.ok) {
+                summary.mysteryBought++;
+                log('购买神秘商人商品 goods=' + card.goodsId + ' (物品 ' + card.itemId + ' x' + card.count + ')');
+            } else { warn('购买神秘商人商品 goods=' + card.goodsId + ' 失败：' + buy.error); }
+        }
+    }
+
+    function* welfareCycle(summary) {
+        var cfg = state.cfg.welfare;
+        if (!state.tripped && cfg.mallDailyFree) { yield claimMallDailyFree(summary); }
+        if (!state.tripped && cfg.dailyShare) { yield claimDailyShare(summary); }
+        if (!state.tripped && cfg.mysteryShop) { yield mysteryShopCycle(summary); }
+    }
+
+    // ---------------------------------------------------------------------
+    // 12. 巡检引擎
+    // ---------------------------------------------------------------------
+    function newSummary(reason) {
+        return {
+            reason: reason || 'manual',
+            startedAt: ts(),
+            durationMs: 0,
+            lands: 0, harvested: 0, removed: 0, watered: 0, weeded: 0, insect: 0, planted: 0, sold: 0,
+            farmTasks: 0, activeChests: 0, mallFree: 0, shareClaimed: 0, mysteryBought: 0,
+            ranchRanches: 0, ranchAnimals: 0, ranchHarvested: 0, ranchPlaced: 0, ranchCleaned: 0, ranchStroked: 0, ranchFed: 0, ranchGrass: 0, ranchTasks: 0,
+            skippedRanch: '',
+            errors: 0
+        };
+    }
+
+    function summaryText(sm) {
+        if (!sm) { return ''; }
+        var parts = [];
+        if (sm.harvested) { parts.push('收菜' + sm.harvested); }
+        if (sm.removed) { parts.push('铲枯' + sm.removed); }
+        if (sm.watered) { parts.push('浇水' + sm.watered); }
+        if (sm.weeded) { parts.push('除草' + sm.weeded); }
+        if (sm.insect) { parts.push('捉虫' + sm.insect); }
+        if (sm.planted) { parts.push('补种' + sm.planted); }
+        if (sm.sold) { parts.push('出售' + sm.sold); }
+        if (sm.farmTasks) { parts.push('农场任务' + sm.farmTasks); }
+        if (sm.activeChests) { parts.push('活跃宝箱' + sm.activeChests); }
+        if (sm.ranchHarvested) { parts.push('牧场收获' + sm.ranchHarvested); }
+        if (sm.mallFree) { parts.push('商城福利' + sm.mallFree); }
+        if (sm.shareClaimed) { parts.push('每日分享' + sm.shareClaimed); }
+        if (sm.mysteryBought) { parts.push('神秘商人' + sm.mysteryBought); }
+        if (sm.ranchPlaced) { parts.push('补养' + sm.ranchPlaced); }
+        if (sm.ranchCleaned) { parts.push('清扫' + sm.ranchCleaned); }
+        if (sm.ranchStroked) { parts.push('抚摸' + sm.ranchStroked); }
+        if (sm.ranchFed) { parts.push('喂食' + sm.ranchFed); }
+        if (sm.ranchGrass) { parts.push('添草' + sm.ranchGrass); }
+        if (sm.ranchTasks) { parts.push('牧场任务' + sm.ranchTasks); }
+        if (!parts.length) { return '本轮无变更'; }
+        return parts.join('，');
+    }
+
+    function estimateMatureAt(plant, table, phaseNames) {
+        var row = getTableRow(table, plant.id);
+        if (!row || typeof row.grow_phases !== 'string') { return 0; }
+        var stages = row.grow_phases.split(';'), durations = [], byStage = Object.create(null);
+        for (var i = 0; i < stages.length; i++) {
+            var parts = stages[i].trim().split(':'), seconds = Number(parts[1]);
+            if (!parts[0] || !isFinite(seconds) || seconds < 0) { continue; }
+            byStage[parts[0].trim()] = durations.length;
+            durations.push(seconds);
+        }
+        // Anchor to the latest timestamped growth phase that matches the table.
+        var anchorAt = 0, anchorIndex;
+        var phases = plant.phases || [];
+        for (var j = 0; j < phases.length; j++) {
+            var phase = phases[j], beginMs = toEpochMs(phase.beginTime);
+            if (!(phase.phase >= 1 && phase.phase < PHASE_MATURE) || beginMs <= anchorAt) { continue; }
+            var index = byStage[phaseNames[phase.phaseId]];
+            if (index === undefined) { index = byStage[phase.phaseId || phase.phase]; }
+            if (index === undefined && phase.phase === 1) { index = 0; }
+            if (index !== undefined) {
+                anchorAt = beginMs;
+                anchorIndex = index;
+            }
+        }
+        if (!anchorAt) { return 0; }
+        for (var k = anchorIndex; k < durations.length; k++) { anchorAt += durations[k] * 1000; }
+        return anchorAt;
+    }
+
+    function computeNextHarvest(lands, ranches, nowMs) {
+        var farmNextAt = 0, ranchNextAt = 0, ranchReason = '';
+        var table, phaseNames;
+        (lands || []).forEach(function (land) {
+            var plant = land && land.unlocked && land.plant;
+            if (!plant || !(plant.phase >= 1 && plant.phase < PHASE_MATURE)) { return; }
+            var at = plant.matureAtMs || 0;
+            if (!at && plant.phases && plant.phases.some(function (p) { return p.beginTime > 0; })) {
+                try {
+                    if (table === undefined) { table = getTable('Plant') || null; }
+                    if (!phaseNames) {
+                        phaseNames = {};
+                        for (var i = 0; i < state.moduleIds.length; i++) {
+                            var names = state.modules[state.moduleIds[i]].confPhaseTypeStr;
+                            if (names) { phaseNames = names; break; }
+                        }
+                    }
+                    at = estimateMatureAt(plant, table, phaseNames);
+                } catch (e) { /* 游戏配置表可能尚未就绪 */ }
+            }
+            if (at > nowMs && (!farmNextAt || at < farmNextAt)) { farmNextAt = at; }
+        });
+        function considerRanch(at, reason) {
+            if (at > nowMs && (!ranchNextAt || at < ranchNextAt)) {
+                ranchNextAt = at;
+                ranchReason = reason;
+            }
+        }
+        (ranches || []).forEach(function (ranch) {
+            (ranch.animals || []).forEach(function (animal) {
+                considerRanch(animal.produceReadyAtMs, '牧场动物产出');
+                considerRanch(animal.deliveringUntilMs, '牧场交付完成');
+                considerRanch(animal.matureReadyAtMs, '牧场动物成熟');
+            });
+        });
+        var farmFirst = farmNextAt && (!ranchNextAt || farmNextAt <= ranchNextAt);
+        return {
+            nextHarvestAt: farmFirst ? farmNextAt : ranchNextAt,
+            nextHarvestReason: farmFirst ? '农场作物成熟' : ranchReason,
+            farmNextAt: farmNextAt,
+            ranchNextAt: ranchNextAt
+        };
+    }
+
+    function updateNextHarvest() {
+        var now = ts();
+        var due = computeNextHarvest(state.latestLands, state.latestRanches, now);
+        state.harvestScheduleKnown = true;
+        state.nextHarvestAt = due.nextHarvestAt;
+        state.nextHarvestReason = due.nextHarvestReason;
+        state.farmNextAt = due.farmNextAt;
+        state.ranchNextAt = due.ranchNextAt;
+        if (due.nextHarvestAt > now) {
+            log('下次可收获：' + formatClock(due.nextHarvestAt) + '（约 ' +
+                formatRemain(due.nextHarvestAt - now) + '后 · ' + due.nextHarvestReason + '）');
+        }
+        if (state.running && !state.tripped) { scheduleNext(); }
+        else { emitStatus(); }
+    }
+
+    function runOnce(reason) {
+        if (state.busy) {
+            warn('上一轮巡检尚未结束，忽略本次触发');
+            return Promise.resolve({ skipped: true, reason: reason });
+        }
+        var automated = reason === 'auto' || reason === 'alarm' || reason === 'resume_due';
+        if (!automated) { noteOk(); }
+        else if (state.tripped) { return Promise.resolve({ skipped: true, reason: reason }); }
+
+        var cfg = state.cfg, nc = getNetControl();
+        if (!nc || !netReady()) {
+            if (!nc) {
+                warn('尚未捕获游戏网络通道（游戏可能还没登录完成），本轮跳过。诊断：System ' + (state.systemWrapped ? '已捕获' : '未捕获'));
+            } else { warn('游戏网络尚未就绪（登录未完成或连接断开），本轮跳过'); }
+            if (automated) {
+                state.pendingDueAt = ts();
+                log('定时巡检暂缓，游戏网络恢复后将自动补跑');
+            }
+            // A skipped run cannot replace a previously observed harvest schedule.
+            if (state.running && !state.tripped) { scheduleNext(); }
+            else { emitStatus(); }
+            return Promise.resolve({ skipped: nc ? '网络未就绪' : true, reason: reason });
+        }
+        state.busy = true;
+        state.pendingDueAt = 0;
+        clearNextRun();
+        state.latestLands = [];
+        state.latestRanches = [];
+        var summary = newSummary(reason);
+        emitStatus();
+        log('开始巡检（' + (reason === 'resume_due' ? '恢复补跑' : automated ? '定时' : '手动') + '）');
+        return co(function* () {
+            if (cfg.farm.harvest || cfg.farm.removeDead || cfg.farm.care || cfg.farm.plant || cfg.farm.sell) {
+                yield farmCycle(summary);
+            }
+            if (!state.tripped && cfg.farm.dailyTask) {
+                summary.farmTasks += yield claimTasks(SCENE_OLD_FARM, TASK_TYPE_FARM_DAILY, '农场每日', summary);
+                if (!state.tripped) { yield claimFarmActive(summary); }
+            }
+            if (!state.tripped && cfg.ranch.enabled && (cfg.ranch.harvest || cfg.ranch.place !== false || cfg.ranch.feed || cfg.ranch.cleanStroke)) {
+                resolveHostGid();
+                yield ranchCycle(summary);
+            }
+            if (!state.tripped && cfg.ranch.enabled && cfg.ranch.dailyTask) {
+                summary.ranchTasks += yield claimTasks(SCENE_BIG_FARM, TASK_TYPE_RANCH_DAILY, '牧场每日', summary);
+            }
+            if (!state.tripped && (cfg.welfare.mallDailyFree || cfg.welfare.dailyShare || cfg.welfare.mysteryShop)) {
+                yield welfareCycle(summary);
+            }
+            return summary;
+        }).then(function (result) {
+            state.busy = false;
+            state.cycleCount++;
+            state.lastRunAt = ts();
+            var sm = (result && !result.failed) ? result : summary;
+            if (result && result.failed) {
+                errorLog('巡检异常终止：' + (result.error && result.error.message ? result.error.message : result.error));
+                summary.errors++;
+            }
+            sm.durationMs = ts() - sm.startedAt;
+            state.lastSummary = summaryText(sm) + '（' + Math.round(sm.durationMs / 1000) + 's）';
+            log('本轮结束：' + state.lastSummary);
+            emit({ type: 'summary', summary: sm, text: state.lastSummary, ts: ts() });
+            updateNextHarvest();
+            return sm;
+        });
+    }
+
+    function startLoop(silent) {
+        if (state.running) { return true; }
+        autoStarted = true;
+        state.running = true;
+        state.pendingDueAt = 0;
+        noteOk();
+        if (!silent) {
+            log('已开启自动巡检（' + (state.cfg.smartSchedule ? '按成熟时间优先，' : '') +
+                '定期间隔 ' + state.cfg.intervalMin + ' 分钟）');
+        }
+        scheduleNext(1500);
+        return true;
+    }
+
+    function stopLoop(reason) {
+        if (!state.running && state.runTimer === null && !state.pendingDueAt) { return true; }
+        state.running = false;
+        state.pendingDueAt = 0;
+        clearNextRun();
+        log('已暂停自动巡检' + (reason ? '（' + reason + '）' : ''));
+        emitStatus();
+        return true;
+    }
+
+    function clearNextRun() {
+        if (state.runTimer !== null) { try { clearTimeout(state.runTimer); } catch (e) { } state.runTimer = null; }
+        state.nextRunAt = 0;
+        state.nextRunReason = '';
+    }
+
+    function scheduleNext(minDelay) {
+        clearNextRun();
+        if (!state.running || state.busy || state.tripped || state.pendingDueAt) { emitStatus(); return; }
+        var cfg = state.cfg, now = ts(), wait;
+        if (typeof minDelay === 'number') {
+            wait = minDelay;
+            state.nextRunReason = '即将开始';
+        } else if (cfg.smartSchedule && state.nextHarvestAt > now) {
+            wait = Math.max(15000, state.nextHarvestAt - now + 8000 + randInt(0, 4000));
+            state.nextRunReason = state.nextHarvestReason || '到期收获';
+        } else {
+            var base = Math.max(3, Number(cfg.intervalMin) || 10) * 60000;
+            var jitterPct = Math.max(0, Math.min(50, Number(cfg.jitterPct) || 0));
+            var factor = 1 + (Math.random() * 2 - 1) * (jitterPct / 100);
+            wait = Math.max(60000, Math.round(base * factor));
+            state.nextRunReason = '定期巡检';
+        }
+        var target = state.nextRunAt = now + wait;
+        function armTimer(delay) {
+            try {
+                state.runTimer = setTimeout(function () {
+                    if (!state.running || state.nextRunAt !== target) { return; }
+                    state.runTimer = null;
+                    var remaining = target - ts();
+                    if (remaining > 0) { armTimer(remaining); }
+                    else { runOnce('auto'); }
+                }, Math.min(2147483647, delay));
+            } catch (e) { }
+        }
+        armTimer(wait);
+        emitStatus();
+    }
+
+    function updateConfig(patch) {
+        try {
+            if (patch && typeof patch === 'string') { patch = JSON.parse(patch); }
+        } catch (e) { warn('配置解析失败，已忽略'); return getDiagnostics(); }
+        if (!patch || typeof patch !== 'object') { return getDiagnostics(); }
+        var previous = state.cfg;
+        state.cfg = mergeCfg(previous, patch);
+        state.cfg.smartSchedule = !!state.cfg.smartSchedule;
+        state.cfg.notifyOnHarvest = !!state.cfg.notifyOnHarvest;
+        state.cfg.delayMin = Math.max(0, Number(state.cfg.delayMin) || 0);
+        state.cfg.delayMax = Math.max(state.cfg.delayMin, Number(state.cfg.delayMax) || state.cfg.delayMin);
+        state.cfg.errorThreshold = Math.max(1, Number(state.cfg.errorThreshold) || 5);
+        state.cfg.intervalMin = Math.max(3, Math.min(60, Number(state.cfg.intervalMin) || 10));
+        log('配置已更新：巡检' + (state.cfg.enabled ? '开' : '关') + '，间隔 ' + state.cfg.intervalMin + ' 分钟，策略 ' + state.cfg.plantStrategy);
+        if (state.cfg.enabled && !state.running) { startLoop(true); }
+        else if (!state.cfg.enabled && state.running) { stopLoop('配置关闭'); }
+        else if (state.running && !state.busy && !state.pendingDueAt &&
+            (previous.smartSchedule !== state.cfg.smartSchedule || previous.intervalMin !== state.cfg.intervalMin ||
+                previous.jitterPct !== state.cfg.jitterPct)) { scheduleNext(); }
+        else { emitStatus(); }
+        return getDiagnostics();
+    }
+
+    function getDiagnostics(includeLogs) {
+        var mc = state.mcboot;
+        var nc = getNetControl();
+        var ch = getNetChannel(nc);
+        var diag = {
+            version: BOT_VERSION,
+            ts: ts(),
+            booted: state.booted,
+            bridgeChannel: state.lastBridgeChannel,
+            hasQQJSCore: !!(G.QQJSCore || (G.window && G.window.QQJSCore)),
+            hasWeixinJSCore: !!G.WeixinJSCore,
+            hasTritonLog: !!getTritonLogScript(),
+            hasSystemGlobal: !!G.System,
+            systemCaptured: state.systemWrapped,
+            moduleCount: state.moduleIds.length,
+            sampleModules: state.moduleIds.slice(0, 10),
+            netControl: !!nc,
+            netControlSource: state.netControlSource,
+            netReady: netReady(),
+            channelState: ch && typeof ch._state === 'number' ? ch._state : -1,
+            socketReadyState: ch && ch._socket && typeof ch._socket.readyState === 'number' ? ch._socket.readyState : -1,
+            clientSeq: ch && typeof ch.clientSeq === 'number' ? ch.clientSeq : -1,
+            pb: {
+                mygamepb: !!state.mygamepb,
+                gamepb: !!state.gamepb,
+                gatepb: !!state.gatepb,
+                animalpbModule: !!state.modules['chunks:///_virtual/animalpb.ts'],
+                codec: 'internal'
+            },
+            methodNames: !!state.methodNames,
+            mcboot: {
+                animal: mc.animal,
+                homestead: mc.homestead,
+                index: mc.index,
+                services: Object.keys(mc.services || {})
+            },
+            wxSocket: state.wxSocket,
+            wssHost: state.wssHost,
+            hostGid: resolveHostGid(),
+            ranchInstIds: state.ranchInstIds.slice(0, 8),
+            running: !!state.running,
+            busy: !!state.busy,
+            cycleCount: state.cycleCount,
+            consecutiveErrors: state.consecutiveErrors,
+            tripped: state.tripped,
+            lastRunAt: state.lastRunAt,
+            nextRunAt: state.nextRunAt,
+            nextRunReason: state.nextRunReason,
+            nextHarvestAt: state.nextHarvestAt,
+            nextHarvestReason: state.nextHarvestReason,
+            harvestScheduleKnown: state.harvestScheduleKnown,
+            farmNextAt: state.farmNextAt,
+            ranchNextAt: state.ranchNextAt,
+            smartSchedule: !!state.cfg.smartSchedule,
+            lastSummary: state.lastSummary,
+            config: state.cfg,
+            logs: (includeLogs === false) ? [] : logs.slice(-50)
+        };
+        state.lastDiag = diag;
+        return diag;
+    }
+
+    /** 立即向 Java 侧推送一次完整诊断（悬浮面板「刷新诊断」按钮使用） */
+    function pushDiag() {
+        try { emit({ type: 'diag', diag: getDiagnostics(true), ts: ts() }); } catch (e) { }
+        try { emitStatus(); } catch (e) { }
+        return true;
+    }
+
+    // ---------------------------------------------------------------------
+    // 12. 对外 API（Java 通过 evaluateJs 调用）
+    // ---------------------------------------------------------------------
+    var api = {
+        __installed____: true,
+        version: BOT_VERSION,
+        getDiagnostics: getDiagnostics,
+        updateConfig: updateConfig,
+        runOnce: function (reason) { return runOnce(reason || 'manual'); },
+        startLoop: function () { return startLoop(false); },
+        stopLoop: function () { return stopLoop('手动'); },
+        ping: function () { return { ok: true, version: BOT_VERSION, ts: ts() }; },
+        pushDiag: pushDiag,
+        __internals: {
+            PB: PB,
+            ENC: ENC,
+            DEC: DEC,
+            state: state,
+            rpc: rpc,
+            getNetControl: getNetControl,
+            computeNextHarvest: computeNextHarvest,
+            formatRemain: formatRemain,
+            formatClock: formatClock,
+            DEFAULT_CFG: DEFAULT_CFG
+        }
+    };
+    G.__qqFarmAuto = api;
+
+    // ---------------------------------------------------------------------
+    // 13. 启动
+    // ---------------------------------------------------------------------
+    state.booted = true;
+    state.bootedAt = ts();
+    installSystemHook();
+    hookWxSocket();
+
+    var autoStarted = false;
+    var heartbeatTick = 0;
+    function heartbeat() {
+        if (!state.wxSocket) { hookWxSocket(); }
+        try {
+            if (!state.netControl) { getNetControl(); }
+            if (state.cfg && state.cfg.enabled && !autoStarted && !state.tripped && getNetControl()) {
+                startLoop(false);
+            }
+            if (state.running && !state.busy && !state.tripped) {
+                if (state.pendingDueAt > 0 && netReady()) {
+                    state.pendingDueAt = 0;
+                    runOnce('resume_due');
+                } else if (state.nextRunAt > 0 && ts() >= state.nextRunAt + 2000 && netReady()) {
+                    runOnce('auto');
+                }
+            }
+        } catch (e) { }
+        try { emitStatus(); } catch (e) { }
+        heartbeatTick++;
+        if (heartbeatTick % 2 === 0) {
+            try { emit({ type: 'diag', diag: getDiagnostics(false), ts: ts() }); } catch (e) { }
+        }
+    }
+    try { setInterval(heartbeat, 5000); } catch (e) { }
+    try { setTimeout(heartbeat, 800); } catch (e) { }
+
+    pushLog('info', '引擎已注入 v' + BOT_VERSION + '，等待捕获 System / NetControl …');
+    emit({ type: 'boot', version: BOT_VERSION, ts: ts() });
+    try { heartbeat(); } catch (e) { }
+})();
+
