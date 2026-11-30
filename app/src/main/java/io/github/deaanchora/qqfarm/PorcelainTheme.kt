@@ -428,18 +428,33 @@ internal class ChampagneGlowScrollbarView(
 ) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val maskMode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-    private val stripWidth = palette.dp(if (fullBleed) 26 else 24)
-    private val railHalfWidth = palette.px(8f)
-    // The game panel has a gutter outside its edge. On screen, keep the whole aura inside.
-    private val edgeX = stripWidth - if (fullBleed) railHalfWidth else 0f
-    private val thumbX = edgeX - palette.px(5f)
-    private val aura = LinearGradient(edgeX - railHalfWidth, 0f, edgeX + railHalfWidth, 0f,
-        if (palette.dark) intArrayOf(0x00DA9E9B, 0x40DA9E9B, 0x76ECC8A1, 0xB2FFF4E7.toInt(), 0x6BE6A7C5, 0x00E6A7C5)
-        else intArrayOf(0x00F0C4B9, 0x4DF0C4B9, 0xA6FFE8C6.toInt(), 0xCCFFF9E9.toInt(), 0x8CEFC4D2.toInt(), 0x00EFC4D2),
-        floatArrayOf(0f, 0.20f, 0.42f, 0.50f, 0.63f, 1f), Shader.TileMode.CLAMP)
-    private val cutHalo = LinearGradient(edgeX - palette.px(4f), 0f, edgeX + palette.px(4f), 0f,
-        intArrayOf(0x00EDC3CE, 0x70EDC3CE, 0xB8FFF4D9.toInt(), 0x70EDC3CE, 0x00EDC3CE),
-        floatArrayOf(0f, 0.27f, 0.50f, 0.73f, 1f), Shader.TileMode.CLAMP)
+    private val stripWidth = palette.dp(24)
+    private val railHalfWidth = palette.px(if (fullBleed) 11f else 7f)
+    // Flush against the right screen bezel in fullBleed mode, or the glass panel border in overlay mode.
+    private val edgeX = stripWidth - if (fullBleed) palette.px(1.5f) else 0f
+    private val thumbX = edgeX
+    private val railLeft = edgeX - railHalfWidth
+    private val railRight = if (fullBleed) stripWidth.toFloat() else edgeX + railHalfWidth
+    private val aura = if (fullBleed) {
+        LinearGradient(railLeft, 0f, railRight, 0f,
+            if (palette.dark) intArrayOf(0x00DA9E9B, 0x3CDA9E9B, 0x7AECC8A1, 0xC4FFF4E7.toInt(), 0x99E6A7C5.toInt())
+            else intArrayOf(0x00F0C4B9, 0x4AF0C4B9, 0xA8FFE8C6.toInt(), 0xDCFFF9E9.toInt(), 0xB8FFEED6.toInt()),
+            floatArrayOf(0f, 0.34f, 0.68f, 0.88f, 1f), Shader.TileMode.CLAMP)
+    } else {
+        LinearGradient(railLeft, 0f, railRight, 0f,
+            if (palette.dark) intArrayOf(0x00DA9E9B, 0x40DA9E9B, 0x76ECC8A1, 0xB2FFF4E7.toInt(), 0x6BE6A7C5, 0x00E6A7C5)
+            else intArrayOf(0x00F0C4B9, 0x4DF0C4B9, 0xA6FFE8C6.toInt(), 0xCCFFF9E9.toInt(), 0x8CEFC4D2.toInt(), 0x00EFC4D2),
+            floatArrayOf(0f, 0.20f, 0.42f, 0.50f, 0.63f, 1f), Shader.TileMode.CLAMP)
+    }
+    private val cutHalo = if (fullBleed) {
+        LinearGradient(edgeX - palette.px(4.5f), 0f, railRight, 0f,
+            intArrayOf(0x00EDC3CE, 0x70EDC3CE, 0xC8FFF4D9.toInt(), 0x99FFF0D4.toInt()),
+            floatArrayOf(0f, 0.42f, 0.80f, 1f), Shader.TileMode.CLAMP)
+    } else {
+        LinearGradient(edgeX - palette.px(4f), 0f, edgeX + palette.px(4f), 0f,
+            intArrayOf(0x00EDC3CE, 0x70EDC3CE, 0xB8FFF4D9.toInt(), 0x70EDC3CE, 0x00EDC3CE),
+            floatArrayOf(0f, 0.27f, 0.50f, 0.73f, 1f), Shader.TileMode.CLAMP)
+    }
     private val cutColor = palette.tone(0xEBFFFDF2, 0xB3FFF5E8)
     private val halo = RadialGradient(0f, 0f, 1f,
         intArrayOf(0xCCFFFAF0.toInt(), 0x9AF9ECD5.toInt(), 0x52EAD0D6, 0x24E3D6DD, 0x00E3D6DD),
@@ -608,28 +623,26 @@ internal class ChampagneGlowScrollbarView(
 
     override fun onDraw(canvas: Canvas) {
         val fade = cornerFade ?: return
-        val left = edgeX - railHalfWidth
-        val right = edgeX + railHalfWidth
-        val rail = canvas.saveLayer(left, railStart, right, railEnd, null)
+        val rail = canvas.saveLayer(railLeft, railStart, railRight, railEnd, null)
         paint.color = Color.WHITE
         paint.shader = aura
-        canvas.drawRect(left, railStart, right, railEnd, paint)
+        canvas.drawRect(railLeft, railStart, railRight, railEnd, paint)
         paint.shader = cutHalo
-        canvas.drawRect(edgeX - palette.px(4f), railStart, edgeX + palette.px(4f), railEnd, paint)
+        canvas.drawRect(edgeX - palette.px(4.5f), railStart, minOf(railRight, edgeX + palette.px(4.5f)), railEnd, paint)
         paint.shader = null
         paint.color = cutColor
         val halfCut = palette.px(0.75f)
-        canvas.drawRect(edgeX - halfCut, railStart, edgeX + halfCut, railEnd, paint)
+        canvas.drawRect(edgeX - halfCut, railStart, minOf(railRight, edgeX + halfCut), railEnd, paint)
         paint.color = Color.WHITE
         paint.shader = fade
         paint.xfermode = maskMode
-        canvas.drawRect(left, railStart, right, railEnd, paint)
+        canvas.drawRect(railLeft, railStart, railRight, railEnd, paint)
         paint.xfermode = null
         canvas.restoreToCount(rail)
         if (thumbHeight <= 0f) return
 
         val activity = ((glow - REST_GLOW) / (1f - REST_GLOW)).coerceIn(0f, 1f)
-        val halfHalo = palette.px((21f + 5f * activity) / 2f)
+        val halfHalo = palette.px((22f + 6f * activity) / 2f)
         val halfBody = thumbHeight / 2f
         val haloLayer = canvas.save()
         canvas.translate(thumbX, thumbTop + halfBody)
@@ -644,7 +657,7 @@ internal class ChampagneGlowScrollbarView(
         canvas.drawCircle(0f, 0f, 1f, paint)
         canvas.restoreToCount(haloLayer)
 
-        val beamWidth = palette.px(3.8f + 1.2f * activity)
+        val beamWidth = palette.px(4.2f + 1.4f * activity)
         val beamLayer = canvas.save()
         canvas.translate(thumbX - beamWidth / 2f, thumbTop)
         canvas.scale(beamWidth / 100f, thumbHeight / 100f)
