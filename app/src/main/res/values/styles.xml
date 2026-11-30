@@ -4,11 +4,12 @@
         <item name="android:colorPrimary">#B34C74</item>
         <item name="android:colorPrimaryDark">#8C3657</item>
         <item name="android:colorAccent">#B34C74</item>
-        <item name="android:windowBackground">#FBF8F7</item>
+        <item name="android:windowBackground">#FBF5F4</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:forceDarkAllowed">false</item>
         <item name="android:windowSoftInputMode">adjustResize</item>
     </style>
 

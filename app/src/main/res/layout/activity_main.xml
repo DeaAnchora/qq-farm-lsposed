@@ -1,251 +1,275 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView
-    xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/settingsRoot" android:layout_width="match_parent" android:layout_height="match_parent"
-    android:fillViewport="true"
-    android:clipToPadding="true"
-    android:scrollbarStyle="insideOverlay">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp"
-        android:paddingTop="14dp"
-        android:paddingBottom="20dp"
-        android:focusableInTouchMode="true">
-        <LinearLayout
-            style="@style/PorcelainCard" android:layout_marginTop="0dp"
-            android:padding="18dp"
-            android:tag="heroCard">
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/settingsRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:clipChildren="false"
+    android:clipToPadding="false">
+
+    <FrameLayout
+        android:id="@+id/workspaceFrame"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_marginHorizontal="8dp"
+        android:layout_marginVertical="6dp"
+        android:clipChildren="false"
+        android:clipToPadding="false">
+
+        <ScrollView
+            android:id="@+id/settingsScroll"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@null"
+            android:clipToPadding="false"
+            android:fillViewport="true"
+            android:overScrollMode="never"
+            android:scrollbars="none">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                android:orientation="vertical"
+                android:clipChildren="false"
+                android:clipToPadding="false"
+                android:paddingStart="12dp"
+                android:paddingEnd="14dp"
+                android:paddingTop="12dp"
+                android:paddingBottom="18dp"
+                android:focusableInTouchMode="true">
+                <LinearLayout
+                    style="@style/PorcelainCard" android:layout_marginTop="0dp"
+                    android:padding="18dp"
+                    android:tag="heroCard">
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical">
+                        <TextView
+                            style="@style/PorcelainEyebrow"
+                            android:text="ANTIGRAVITY · LSPOSED" android:layout_width="0dp" android:layout_weight="1" />
+                        <TextView
+                            android:id="@+id/versionBadge" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                    <TextView style="@style/PorcelainHeroTitle" android:text="QQ 农牧场助手" />
+                    <TextView
+                        style="@style/PorcelainBody"
+                        android:text="《QQ经典农场》· 仅操作自家农牧场" android:layout_marginTop="3dp" />
+                    <TextView
+                        style="@style/PorcelainBody"
+                        android:text="正在检测模块状态…"
+                        android:id="@+id/statusText" android:layout_width="wrap_content" android:layout_marginTop="12dp"
+                        android:textStyle="bold" />
+                    <TextView
+                        style="@style/PorcelainHint"
+                        android:id="@+id/statusDetails" android:layout_marginTop="10dp" />
+                </LinearLayout>
+                <LinearLayout style="@style/PorcelainCard">
+                    <TextView style="@style/PorcelainEyebrow" android:text="HARVEST REMINDER" />
+                    <TextView style="@style/PorcelainSectionTitle" android:text="收获提醒与后台保护" />
+                    <Switch
+                        android:id="@+id/swNotifyOnHarvest"
+                        style="@style/RowSwitch"
+                        android:text="@string/notify_on_harvest" />
+                    <View style="@style/PorcelainDivider" />
+                    <Switch
+                        android:id="@+id/swExcludeFromRecents"
+                        style="@style/RowSwitch"
+                        android:saveEnabled="false"
+                        android:text="@string/exclude_from_recents" />
+                    <TextView style="@style/PorcelainHint" android:text="@string/exclude_from_recents_hint" />
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:orientation="horizontal" android:layout_marginTop="12dp">
+                        <Button
+                            style="@style/PorcelainAction"
+                            android:id="@+id/btnTestNotify"
+                            android:text="@string/test_harvest_notification" android:layout_weight="1" />
+                        <Button
+                            style="@style/PorcelainAction"
+                            android:id="@+id/btnOpenFarm"
+                            android:text="@string/open_qq_farm" android:layout_weight="1" android:layout_marginStart="10dp" />
+                    </LinearLayout>
+                </LinearLayout>
+                <LinearLayout style="@style/PorcelainCard">
+                    <TextView style="@style/PorcelainEyebrow" android:text="PATROL CONTROL" />
+                    <TextView style="@style/PorcelainSectionTitle" android:text="巡检总控" />
+                    <Switch
+                        android:id="@+id/swEnabled"
+                        style="@style/RowSwitch"
+                        android:text="启用自动巡检（登录游戏后自动执行）" />
+                    <View style="@style/PorcelainDivider" />
+                    <TextView
+                        style="@style/PorcelainBody"
+                        android:text="巡检间隔：10 分钟（±20% 随机抖动）"
+                        android:id="@+id/tvInterval" android:layout_marginTop="9dp" />
+                    <SeekBar
+                        android:id="@+id/sbInterval" android:layout_width="match_parent" android:layout_height="40dp"
+                        android:max="57"
+                        android:progress="7" />
+                    <View style="@style/PorcelainDivider" />
+                    <Switch
+                        android:id="@+id/swSmartSchedule"
+                        style="@style/RowSwitch"
+                        android:checked="true"
+                        android:text="@string/smart_schedule" />
+                    <View style="@style/PorcelainDivider" />
+                    <Switch
+                        android:id="@+id/swAutoRefreshUi"
+                        style="@style/RowSwitch"
+                        android:text="@string/auto_refresh_ui" />
+                    <TextView style="@style/PorcelainHint" android:text="@string/auto_refresh_ui_hint" />
+                </LinearLayout>
+                <LinearLayout style="@style/PorcelainCard">
+                    <TextView style="@style/PorcelainEyebrow" android:text="FARM CARE" />
+                    <TextView style="@style/PorcelainSectionTitle" android:text="农场打理" />
+                    <Switch
+                        android:id="@+id/swHarvest"
+                        style="@style/RowSwitch"
+                        android:text="自动收取成熟作物（阶段 6）" />
+                    <View style="@style/PorcelainDivider" />
+                    <Switch
+                        android:id="@+id/swRemoveDead"
+                        style="@style/RowSwitch"
+                        android:text="自动铲除枯萎作物（阶段 7）" />
+                    <View style="@style/PorcelainDivider" />
+                    <Switch
+                        android:id="@+id/swCare"
+                        style="@style/RowSwitch"
+                        android:text="自动浇水 / 除草 / 捉虫" />
+                    <View style="@style/PorcelainDivider" />
+                    <Switch
+                        android:id="@+id/swPlant"
+                        style="@style/RowSwitch"
+                        android:text="自动补种空地" />
+                    <View style="@style/PorcelainDivider" />
+                    <TextView
+                        style="@style/PorcelainFieldLabel"
+                        android:text="种植策略"
+                        android:labelFor="@+id/spStrategy" />
+                    <Spinner
+                        android:id="@id/spStrategy" android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:minHeight="44dp"
+                        android:spinnerMode="dropdown" />
+                    <TextView
+                        style="@style/PorcelainFieldLabel"
+                        android:text="指定种子物品 ID"
+                        android:labelFor="@+id/etSeedId" />
+                    <EditText
+                        style="@style/PorcelainInput"
+                        android:id="@id/etSeedId" android:layout_width="match_parent"
+                        android:hint="例如 20101" />
+                    <View style="@style/PorcelainDivider" android:layout_marginTop="10dp" />
+                    <Switch
+                        android:id="@+id/swSell"
+                        style="@style/RowSwitch"
+                        android:text="自动出售本次收获的果实（默认关闭）" />
+                    <View style="@style/PorcelainDivider" />
+                    <Switch
+                        android:id="@+id/swFarmTask"
+                        style="@style/RowSwitch"
+                        android:text="自动领取农场每日任务与活跃度宝箱" />
+                </LinearLayout>
+                <LinearLayout style="@style/PorcelainCard">
+                    <TextView style="@style/PorcelainEyebrow" android:text="RANCH CARE" />
+                    <TextView style="@style/PorcelainSectionTitle" android:text="牧场打理" />
+                    <TextView style="@style/PorcelainHint" android:text="25 级解锁后自动生效" />
+                    <Switch
+                        android:id="@+id/swRanchHarvest"
+                        style="@style/RowSwitch"
+                        android:text="自动收获动物与货架产物" />
+                    <View style="@style/PorcelainDivider" />
+                    <Switch
+                        android:id="@+id/swRanchPlace"
+                        style="@style/RowSwitch"
+                        android:text="自动补养（幼崽不足时购买）" />
+                    <View style="@style/PorcelainDivider" />
+                    <Switch
+                        android:id="@+id/swRanchFeed"
+                        style="@style/RowSwitch"
+                        android:text="自动添草与喂食" />
+                    <View style="@style/PorcelainDivider" />
+                    <Switch
+                        android:id="@+id/swRanchClean"
+                        style="@style/RowSwitch"
+                        android:text="自动清扫与抚摸" />
+                    <View style="@style/PorcelainDivider" />
+                    <Switch
+                        android:id="@+id/swRanchTask"
+                        style="@style/RowSwitch"
+                        android:text="自动领取牧场每日任务（task_type=5）" />
+                </LinearLayout>
+                <LinearLayout style="@style/PorcelainCard">
+                    <TextView style="@style/PorcelainEyebrow" android:text="DAILY BENEFITS" />
+                    <TextView style="@style/PorcelainSectionTitle" android:text="每日福利" />
+                    <Switch
+                        android:id="@+id/swMallDailyFree"
+                        style="@style/RowSwitch"
+                        android:text="领取商城每日免费福利" />
+                    <View style="@style/PorcelainDivider" />
+                    <Switch
+                        android:id="@+id/swDailyShare"
+                        style="@style/RowSwitch"
+                        android:text="领取每日首次分享奖励" />
+                    <View style="@style/PorcelainDivider" />
+                    <Switch
+                        android:id="@+id/swMysteryShop"
+                        style="@style/RowSwitch"
+                        android:text="买齐神秘商人商品（消耗游戏货币）" />
+                </LinearLayout>
+                <LinearLayout style="@style/PorcelainCard">
+                    <TextView style="@style/PorcelainEyebrow" android:text="SAFETY GUARD" />
+                    <TextView style="@style/PorcelainSectionTitle" android:text="风控与安全" />
+                    <TextView
+                        style="@style/PorcelainFieldLabel"
+                        android:text="单步随机延迟（ms）"
+                        android:labelFor="@+id/etDelayMin" />
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical">
+                        <EditText
+                            style="@style/PorcelainInput"
+                            android:id="@id/etDelayMin" android:layout_weight="1"
+                            android:contentDescription="最短延迟" />
+                        <TextView
+                            style="@style/PorcelainBody"
+                            android:text="～" android:layout_width="wrap_content"
+                            android:paddingStart="8dp"
+                            android:paddingEnd="8dp" />
+                        <EditText
+                            style="@style/PorcelainInput"
+                            android:id="@+id/etDelayMax" android:layout_weight="1"
+                            android:contentDescription="最长延迟" />
+                    </LinearLayout>
+                    <TextView
+                        style="@style/PorcelainFieldLabel"
+                        android:text="连续错误熔断次数"
+                        android:labelFor="@+id/etErrorThreshold" />
+                    <EditText
+                        style="@style/PorcelainInput"
+                        android:id="@id/etErrorThreshold" android:layout_width="match_parent" />
+                    <TextView
+                        style="@style/PorcelainHint"
+                        android:text="说明：只操作自己的农牧场，不访问好友资源；所有请求复用游戏自身连接与加密链路。" android:layout_marginTop="10dp" />
+                </LinearLayout>
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:orientation="horizontal" android:layout_marginTop="14dp"
+                    android:layout_marginHorizontal="12dp">
+                    <Button
+                        style="@style/PorcelainAction"
+                        android:id="@+id/btnSave"
+                        android:text="保存设置" android:layout_weight="1.4" />
+                    <Button
+                        style="@style/PorcelainAction"
+                        android:id="@+id/btnReset"
+                        android:text="恢复默认" android:layout_weight="1" android:layout_marginStart="10dp" />
+                </LinearLayout>
                 <TextView
-                    style="@style/PorcelainEyebrow"
-                    android:text="ANTIGRAVITY · LSPOSED" android:layout_width="0dp" android:layout_weight="1" />
+                    style="@style/PorcelainHint"
+                    android:id="@+id/tvFooter" android:layout_marginTop="14dp"
+                    android:gravity="center" />
                 <TextView
-                    android:id="@+id/versionBadge" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
+                    style="@style/PorcelainHint"
+                    android:text="仅供学习交流 · 请遵守游戏用户协议"
+                    android:gravity="center" android:layout_marginTop="10dp"
+                    android:textSize="11sp" />
             </LinearLayout>
-            <TextView style="@style/PorcelainHeroTitle" android:text="QQ 农牧场助手" />
-            <TextView
-                style="@style/PorcelainBody"
-                android:text="《QQ经典农场》· 仅操作自家农牧场" android:layout_marginTop="3dp" />
-            <TextView
-                style="@style/PorcelainBody"
-                android:text="正在检测模块状态…"
-                android:id="@+id/statusText" android:layout_width="wrap_content" android:layout_marginTop="12dp"
-                android:textStyle="bold" />
-            <TextView
-                style="@style/PorcelainHint"
-                android:id="@+id/statusDetails" android:layout_marginTop="10dp" />
-        </LinearLayout>
-        <LinearLayout style="@style/PorcelainCard">
-            <TextView style="@style/PorcelainEyebrow" android:text="HARVEST REMINDER" />
-            <TextView style="@style/PorcelainSectionTitle" android:text="收获提醒与后台保护" />
-            <Switch
-                android:id="@+id/swNotifyOnHarvest"
-                style="@style/RowSwitch"
-                android:text="@string/notify_on_harvest" />
-            <View style="@style/PorcelainDivider" />
-            <Switch
-                android:id="@+id/swExcludeFromRecents"
-                style="@style/RowSwitch"
-                android:saveEnabled="false"
-                android:text="@string/exclude_from_recents" />
-            <TextView style="@style/PorcelainHint" android:text="@string/exclude_from_recents_hint" />
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:orientation="horizontal" android:layout_marginTop="12dp">
-                <Button
-                    style="@style/PorcelainAction"
-                    android:id="@+id/btnTestNotify"
-                    android:text="@string/test_harvest_notification" android:layout_weight="1" />
-                <Button
-                    style="@style/PorcelainAction"
-                    android:id="@+id/btnOpenFarm"
-                    android:text="@string/open_qq_farm" android:layout_weight="1" android:layout_marginStart="10dp" />
-            </LinearLayout>
-        </LinearLayout>
-        <LinearLayout style="@style/PorcelainCard">
-            <TextView style="@style/PorcelainEyebrow" android:text="PATROL CONTROL" />
-            <TextView style="@style/PorcelainSectionTitle" android:text="巡检总控" />
-            <Switch
-                android:id="@+id/swEnabled"
-                style="@style/RowSwitch"
-                android:text="启用自动巡检（登录游戏后自动执行）" />
-            <View style="@style/PorcelainDivider" />
-            <TextView
-                style="@style/PorcelainBody"
-                android:text="巡检间隔：10 分钟（±20% 随机抖动）"
-                android:id="@+id/tvInterval" android:layout_marginTop="9dp" />
-            <SeekBar
-                android:id="@+id/sbInterval" android:layout_width="match_parent" android:layout_height="40dp"
-                android:max="57"
-                android:progress="7" />
-            <View style="@style/PorcelainDivider" />
-            <Switch
-                android:id="@+id/swSmartSchedule"
-                style="@style/RowSwitch"
-                android:checked="true"
-                android:text="@string/smart_schedule" />
-            <View style="@style/PorcelainDivider" />
-            <Switch
-                android:id="@+id/swAutoRefreshUi"
-                style="@style/RowSwitch"
-                android:text="@string/auto_refresh_ui" />
-            <TextView style="@style/PorcelainHint" android:text="@string/auto_refresh_ui_hint" />
-        </LinearLayout>
-        <LinearLayout style="@style/PorcelainCard">
-            <TextView style="@style/PorcelainEyebrow" android:text="FARM CARE" />
-            <TextView style="@style/PorcelainSectionTitle" android:text="农场打理" />
-            <Switch
-                android:id="@+id/swHarvest"
-                style="@style/RowSwitch"
-                android:text="自动收取成熟作物（阶段 6）" />
-            <View style="@style/PorcelainDivider" />
-            <Switch
-                android:id="@+id/swRemoveDead"
-                style="@style/RowSwitch"
-                android:text="自动铲除枯萎作物（阶段 7）" />
-            <View style="@style/PorcelainDivider" />
-            <Switch
-                android:id="@+id/swCare"
-                style="@style/RowSwitch"
-                android:text="自动浇水 / 除草 / 捉虫" />
-            <View style="@style/PorcelainDivider" />
-            <Switch
-                android:id="@+id/swPlant"
-                style="@style/RowSwitch"
-                android:text="自动补种空地" />
-            <View style="@style/PorcelainDivider" />
-            <TextView
-                style="@style/PorcelainFieldLabel"
-                android:text="种植策略"
-                android:labelFor="@+id/spStrategy" />
-            <Spinner
-                android:id="@id/spStrategy" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:minHeight="44dp"
-                android:spinnerMode="dropdown" />
-            <TextView
-                style="@style/PorcelainFieldLabel"
-                android:text="指定种子物品 ID"
-                android:labelFor="@+id/etSeedId" />
-            <EditText
-                style="@style/PorcelainInput"
-                android:id="@id/etSeedId" android:layout_width="match_parent"
-                android:hint="例如 20101" />
-            <View style="@style/PorcelainDivider" android:layout_marginTop="10dp" />
-            <Switch
-                android:id="@+id/swSell"
-                style="@style/RowSwitch"
-                android:text="自动出售本次收获的果实（默认关闭）" />
-            <View style="@style/PorcelainDivider" />
-            <Switch
-                android:id="@+id/swFarmTask"
-                style="@style/RowSwitch"
-                android:text="自动领取农场每日任务与活跃度宝箱" />
-        </LinearLayout>
-        <LinearLayout style="@style/PorcelainCard">
-            <TextView style="@style/PorcelainEyebrow" android:text="RANCH CARE" />
-            <TextView style="@style/PorcelainSectionTitle" android:text="牧场打理" />
-            <TextView style="@style/PorcelainHint" android:text="25 级解锁后自动生效" />
-            <Switch
-                android:id="@+id/swRanchHarvest"
-                style="@style/RowSwitch"
-                android:text="自动收获动物与货架产物" />
-            <View style="@style/PorcelainDivider" />
-            <Switch
-                android:id="@+id/swRanchPlace"
-                style="@style/RowSwitch"
-                android:text="自动补养（幼崽不足时购买）" />
-            <View style="@style/PorcelainDivider" />
-            <Switch
-                android:id="@+id/swRanchFeed"
-                style="@style/RowSwitch"
-                android:text="自动添草与喂食" />
-            <View style="@style/PorcelainDivider" />
-            <Switch
-                android:id="@+id/swRanchClean"
-                style="@style/RowSwitch"
-                android:text="自动清扫与抚摸" />
-            <View style="@style/PorcelainDivider" />
-            <Switch
-                android:id="@+id/swRanchTask"
-                style="@style/RowSwitch"
-                android:text="自动领取牧场每日任务（task_type=5）" />
-        </LinearLayout>
-        <LinearLayout style="@style/PorcelainCard">
-            <TextView style="@style/PorcelainEyebrow" android:text="DAILY BENEFITS" />
-            <TextView style="@style/PorcelainSectionTitle" android:text="每日福利" />
-            <Switch
-                android:id="@+id/swMallDailyFree"
-                style="@style/RowSwitch"
-                android:text="领取商城每日免费福利" />
-            <View style="@style/PorcelainDivider" />
-            <Switch
-                android:id="@+id/swDailyShare"
-                style="@style/RowSwitch"
-                android:text="领取每日首次分享奖励" />
-            <View style="@style/PorcelainDivider" />
-            <Switch
-                android:id="@+id/swMysteryShop"
-                style="@style/RowSwitch"
-                android:text="买齐神秘商人商品（消耗游戏货币）" />
-        </LinearLayout>
-        <LinearLayout style="@style/PorcelainCard">
-            <TextView style="@style/PorcelainEyebrow" android:text="SAFETY GUARD" />
-            <TextView style="@style/PorcelainSectionTitle" android:text="风控与安全" />
-            <TextView
-                style="@style/PorcelainFieldLabel"
-                android:text="单步随机延迟（ms）"
-                android:labelFor="@+id/etDelayMin" />
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
-                <EditText
-                    style="@style/PorcelainInput"
-                    android:id="@id/etDelayMin" android:layout_weight="1"
-                    android:contentDescription="最短延迟" />
-                <TextView
-                    style="@style/PorcelainBody"
-                    android:text="～" android:layout_width="wrap_content"
-                    android:paddingStart="8dp"
-                    android:paddingEnd="8dp" />
-                <EditText
-                    style="@style/PorcelainInput"
-                    android:id="@+id/etDelayMax" android:layout_weight="1"
-                    android:contentDescription="最长延迟" />
-            </LinearLayout>
-            <TextView
-                style="@style/PorcelainFieldLabel"
-                android:text="连续错误熔断次数"
-                android:labelFor="@+id/etErrorThreshold" />
-            <EditText
-                style="@style/PorcelainInput"
-                android:id="@id/etErrorThreshold" android:layout_width="match_parent" />
-            <TextView
-                style="@style/PorcelainHint"
-                android:text="说明：只操作自己的农牧场，不访问好友资源；所有请求复用游戏自身连接与加密链路。" android:layout_marginTop="10dp" />
-        </LinearLayout>
-        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:orientation="horizontal" android:layout_marginTop="14dp">
-            <Button
-                style="@style/PorcelainAction"
-                android:id="@+id/btnSave"
-                android:text="保存设置" android:layout_weight="1.4" />
-            <Button
-                style="@style/PorcelainAction"
-                android:id="@+id/btnReset"
-                android:text="恢复默认" android:layout_weight="1" android:layout_marginStart="10dp" />
-        </LinearLayout>
-        <TextView
-            style="@style/PorcelainHint"
-            android:id="@+id/tvFooter" android:layout_marginTop="14dp"
-            android:gravity="center" />
-        <TextView
-            style="@style/PorcelainHint"
-            android:text="仅供学习交流 · 请遵守游戏用户协议"
-            android:gravity="center" android:layout_marginTop="10dp"
-            android:textSize="11sp" />
-    </LinearLayout>
-</ScrollView>
+        </ScrollView>
+    </FrameLayout>
+</FrameLayout>

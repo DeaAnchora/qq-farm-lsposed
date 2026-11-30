@@ -4,9 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -17,6 +15,8 @@ import android.util.Log
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.Switch
@@ -176,7 +176,7 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION") // Legacy system bars and inset access on API 26–29.
     private fun styleSettings() {
-        val root = findViewById<View>(R.id.settingsRoot)
+        val root = findViewById<FrameLayout>(R.id.settingsRoot)
         root.background = AmbientBackdropDrawable(palette)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             root.isForceDarkAllowed = false
@@ -210,11 +210,21 @@ class MainActivity : Activity() {
         }
         root.requestApplyInsets()
 
+        val workspace = findViewById<FrameLayout>(R.id.workspaceFrame)
+        val scroll = findViewById<ScrollView>(R.id.settingsScroll)
+        workspace.background = GlassWorkspaceDrawable(palette, 20)
+        scroll.clipGlassViewport(palette, 20)
+        val glow = ChampagneGlowScrollbarView(this, palette)
+        workspace.addView(glow, glow.overlayLayoutParams())
+        glow.attachTo(scroll)
+
         fun decorate(view: View) {
             when (view.tag) {
                 "heroCard", "glassCard" -> {
                     val padding = intArrayOf(view.paddingStart, view.paddingTop, view.paddingEnd, view.paddingBottom)
-                    view.background = GlassCardDrawable(palette, if (view.tag == "heroCard") 22 else 18)
+                    val hero = view.tag == "heroCard"
+                    view.background = GlassCardDrawable(palette, if (hero) 22 else 18)
+                    view.liftGlass(palette, if (hero) 6 else 4)
                     view.setPaddingRelative(padding[0], padding[1], padding[2], padding[3])
                 }
                 "primary" -> (view as TextView).setTextColor(palette.textPrimary)
@@ -256,7 +266,7 @@ class MainActivity : Activity() {
 
         findViewById<TextView>(R.id.versionBadge).apply {
             text = "v${BuildConfig.VERSION_NAME}"
-            background = PillDrawable(palette.accentSoft, palette.roseBorder)
+            background = PillDrawable(palette, palette.accentSoft, palette.roseBorder)
             setTextColor(palette.accentInk)
             setPaddingRelative(palette.dp(10), palette.dp(4), palette.dp(10), palette.dp(4))
         }
@@ -291,11 +301,7 @@ class MainActivity : Activity() {
                 }
             }
             setPaddingRelative(palette.dp(12), 0, palette.dp(26), 0)
-            setPopupBackgroundDrawable(GradientDrawable().apply {
-                setColor(if (palette.dark) Color.rgb(56, 44, 53) else palette.onPrimary)
-                cornerRadius = palette.px(11f)
-                setStroke(1, palette.cardEdge)
-            })
+            setPopupBackgroundDrawable(InputPopupDrawable(palette, 11))
         }
     }
 
@@ -460,6 +466,7 @@ class MainActivity : Activity() {
         statusText.text = if (activated) "已激活 · 曾收到游戏上报" else "待激活 · 尚未收到游戏上报"
         statusText.setTextColor(if (activated) palette.mintInk else palette.warn)
         statusText.background = PillDrawable(
+            palette,
             if (activated) palette.mintSoft else palette.warnSoft,
             withAlpha(if (activated) palette.mint else palette.warn, 110)
         )

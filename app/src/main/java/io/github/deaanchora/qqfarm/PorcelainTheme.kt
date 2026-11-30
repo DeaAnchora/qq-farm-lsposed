@@ -1,43 +1,57 @@
 package io.github.deaanchora.qqfarm
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.os.Build
+import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.ScrollView
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Shared by the settings app and QQ. All drawing uses literal colours and runtime density. */
 internal class PorcelainPalette(val dark: Boolean, val density: Float) {
-    private fun tone(light: Long, night: Long) = (if (dark) night else light).toInt()
+    fun tone(light: Long, night: Long) = (if (dark) night else light).toInt()
     fun px(dp: Float) = dp * density
     fun dp(dp: Int) = px(dp.toFloat()).roundToInt()
 
-    val canvasBase = tone(0xFFFBF8F7, 0xFF1B151A)
-    val sakuraGlow = tone(0xFFF0C4D6, 0xFF73405E)
-    val champagneGlow = tone(0xFFF2D39D, 0xFF64452D)
-    val lilacGlow = tone(0xFFDCCCF0, 0xFF553761)
-    val cardFillTop = tone(0xCCFFFFFF, 0xBD3E313B)
-    val cardFillBot = tone(0xA8FFFCFA, 0xA830262E)
-    val overlayFillTop = tone(0xECFFFFFF, 0xEE382C35)
-    val overlayFillBot = tone(0xE2FFFCFA, 0xE8261E24)
-    val cardEdge = tone(0x78D2BAC6, 0x4DFFF3FA)
-    val pearlHighlight = tone(0xEAFFFFFF, 0x3AFFF5FC)
+    val canvasBase = tone(0xFFFBF5F4, 0xFF1A1319)
+    val sakuraGlow = tone(0xD7EC9EC0, 0xD286426B)
+    val champagneGlow = tone(0xCDF5C97F, 0xC37C502E)
+    val roseGlow = tone(0xA5F0ADC5, 0xA06C3458)
+    val peachGlow = tone(0x9BF3CE9B, 0x966B472B)
+    val lilacGlow = tone(0xC8CAB2EC, 0xC85F3B78)
+    val cardFill = intArrayOf(tone(0x74FFFFFF, 0x76473644), tone(0x3EFFFDFC, 0x462F232D), tone(0x58FFF4F8, 0x64432F3D))
+    val overlayFill = intArrayOf(tone(0xC6FFFFFF, 0xD03B2C37), tone(0xA8FFF9FB, 0xBC271D25))
+    val workspaceFill = intArrayOf(tone(0x3DFFFFFF, 0x3D493645), tone(0x2EFFF9FA, 0x2E302431))
+    val glassShadow = tone(0x4475425C, 0x88140B13)
+    val caustic = tone(0x38FFE9C4, 0x1CFFE5BA)
     val divider = tone(0x99E6D6DD, 0x80574550)
     val textPrimary = tone(0xFF3B3036, 0xFFF8EDF4)
-    val textSecondary = tone(0xFF61505A, 0xFFE0CBD7)
+    val textSecondary = tone(0xFF57454F, 0xFFE0CBD7)
     val textTertiary = tone(0xFF65535E, 0xFFCBB2C1)
     val accent = tone(0xFFB34C74, 0xFFEFAAC6)
     val accentInk = tone(0xFF963758, 0xFFF3B6CE)
@@ -57,12 +71,12 @@ internal class PorcelainPalette(val dark: Boolean, val density: Float) {
     val danger = tone(0xFFA53652, 0xFFF296A9)
     val dangerSoft = tone(0xEBFBEAEE, 0xD847262F)
 
-    val trackOffTop = tone(0xFFEDE5EF, 0xFF564452)
-    val trackOffBot = tone(0xFFD9CEDF, 0xFF41313D)
+    val trackOffTop = tone(0xB8F4EDF4, 0xC45D4A59)
+    val trackOffBot = tone(0xCECEBCCE, 0xD8402C3A)
     val pearl = tone(0xFFF7E6EE, 0xFFE8CBDC)
-    val ballTop = tone(0xFFFFFCF7, 0xFF67465B)
-    val ballBot = tone(0xFFF1C9DA, 0xFF382731)
-    val ballRing = tone(0xFFFFE9CE, 0xFFC29A7B)
+    val ballTop = tone(0xB8FFFCF8, 0xBB67465B)
+    val ballBot = tone(0xA6F9CFDF, 0xB5382731)
+    val ballRing = tone(0xF2FFF2D6, 0xD2FFDFBA)
     val ballShadow = tone(0x66A94D76, 0xAD160D15)
 }
 
@@ -105,68 +119,157 @@ internal abstract class PaintedDrawable : Drawable() {
 }
 
 internal class AmbientBackdropDrawable(private val palette: PorcelainPalette) : PaintedDrawable() {
-    private var glows = emptyList<Shader>()
+    private var lights = emptyList<Shader>()
 
     override fun onBoundsChange(bounds: Rect) {
         if (bounds.isEmpty) return
-        val w = bounds.width()
-        val h = bounds.height()
-        val spread = maxOf(w.toFloat(), h * 0.68f)
-        fun glow(x: Float, y: Float, scale: Float, color: Int, opacity: Int) = RadialGradient(
-            bounds.left + w * x, bounds.top + h * y, spread * scale,
-            intArrayOf(withAlpha(color, opacity), withAlpha(color, opacity * 5 / 9), withAlpha(color, 0)),
-            floatArrayOf(0f, 0.43f, 1f), Shader.TileMode.CLAMP
+        val w = bounds.width().toFloat()
+        val h = bounds.height().toFloat()
+        val spread = maxOf(w, h * 0.68f)
+        fun ellipse(x: Float, y: Float, rx: Float, ry: Float, angle: Float, colors: IntArray, stops: FloatArray) =
+            RadialGradient(0f, 0f, 1f, colors, stops, Shader.TileMode.CLAMP).apply {
+                setLocalMatrix(Matrix().apply {
+                    setScale(rx, ry)
+                    postRotate(angle)
+                    postTranslate(bounds.left + w * x, bounds.top + h * y)
+                })
+            }
+        fun bloom(x: Float, y: Float, scale: Float, color: Int) = ellipse(
+            x, y, spread * scale, spread * scale, 0f,
+            intArrayOf(color, withAlpha(color, Color.alpha(color) * 5 / 9), withAlpha(color, 0)),
+            floatArrayOf(0f, 0.43f, 1f)
         )
-        glows = listOf(
-            glow(0.19f, 0.22f, 0.70f, palette.sakuraGlow, 192),
-            glow(0.88f, 0.22f, 0.61f, palette.champagneGlow, 165),
-            glow(0.56f, 0.93f, 0.71f, palette.lilacGlow, 174)
+        fun ribbon(x: Float, y: Float, angle: Float) = ellipse(
+            x, y, w * 0.70f, minOf(w, h) * 0.14f, angle,
+            intArrayOf(0x00FFF8EF, palette.tone(0x02FFF8EF, 0x01FFF8EF),
+                palette.tone(0x32FFF8EF, 0x18FFF0DA), 0x00FFF8EF),
+            floatArrayOf(0f, 0.70f, 0.86f, 1f)
+        )
+        lights = listOf(
+            bloom(0.14f, 0.14f, 0.78f, palette.sakuraGlow),
+            bloom(0.88f, 0.17f, 0.66f, palette.champagneGlow),
+            bloom(0.12f, 0.54f, 0.63f, palette.roseGlow),
+            bloom(0.88f, 0.60f, 0.65f, palette.peachGlow),
+            bloom(0.52f, 0.90f, 0.73f, palette.lilacGlow),
+            ribbon(0.63f, 0.29f, -21f),
+            ribbon(0.42f, 0.75f, -17f)
         )
     }
 
     override fun draw(canvas: Canvas) {
         fill(palette.canvasBase)
         canvas.drawRect(bounds, paint)
-        for (glow in glows) {
-            shader(glow)
+        for (light in lights) {
+            shader(light)
             canvas.drawRect(bounds, paint)
         }
     }
 }
 
-private open class GlazedDrawable(
-    private val top: Int, private val bottom: Int, private val edge: Int,
-    private val pearl: Int, private val radius: Float
+/** Cached optical geometry; only paths and gradients (no blur or software rendering). */
+private open class LiquidGlassDrawable(
+    private val palette: PorcelainPalette,
+    private val colors: IntArray,
+    private val radiusDp: Float,
+    private val rimTint: Int? = null,
+    private val raised: Boolean = false,
+    private val veil: Boolean = false,
+    private val mutedSheen: Boolean = false
 ) : PaintedDrawable() {
+    private val shape = RectF()
     private val outer = RectF()
     private val inner = RectF()
-    private var gradient: Shader? = null
-    private var refraction: Shader? = null
+    private val glassPath = Path()
+    private val dome = Path()
+    private var radius = 0f
+    private var body: Shader? = null
+    private var sheen: Shader? = null
+    private var bounce: Shader? = null
+    private var rim: Shader? = null
+    private var innerLight: Shader? = null
 
-    override fun onBoundsChange(bounds: Rect) {
-        if (bounds.isEmpty) return
-        outer.set(bounds)
-        outer.inset(0.5f, 0.5f)
-        inner.set(outer)
-        inner.inset(1f, 1f)
-        gradient = LinearGradient(0f, outer.top, 0f, bounds.bottom.toFloat(), top, bottom, Shader.TileMode.CLAMP)
-        refraction = LinearGradient(
-            0f, inner.top, 0f, inner.top + minOf(bounds.height() * 0.62f, radius * 1.6f).coerceAtLeast(1f),
-            pearl, withAlpha(pearl, 0), Shader.TileMode.CLAMP
+    override fun onBoundsChange(bounds: Rect) = with(palette) {
+        shape.set(bounds)
+        body = null
+        if (shape.isEmpty) return@with
+        val w = shape.width()
+        val h = shape.height()
+        val x = shape.left
+        val y = shape.top
+        radius = minOf(px(radiusDp), w / 2f, h / 2f)
+        outer.set(shape)
+        outer.inset(px(if (veil) 0.5f else 0.625f), px(if (veil) 0.5f else 0.625f))
+        inner.set(shape)
+        inner.inset(px(1.1f), px(1.1f))
+        glassPath.rewind()
+        glassPath.addRoundRect(shape, radius, radius, Path.Direction.CW)
+        fun diagonal(colors: IntArray, stops: FloatArray? = null) = LinearGradient(
+            x, y, shape.right, y + maxOf(h, w * 0.48f), colors, stops, Shader.TileMode.CLAMP
         )
+        fun vertical(height: Float, colors: IntArray, stops: FloatArray? = null) = LinearGradient(
+            x, y, x, y + height, colors, stops, Shader.TileMode.CLAMP
+        )
+        body = diagonal(colors, if (colors.size == 3) floatArrayOf(0f, 0.52f, 1f) else null)
+        rim = diagonal(if (veil) intArrayOf(tone(0xB8FFFFFF, 0x60FFF6FC), tone(0x40D9ACC2, 0x32E9BBD5),
+            tone(0x91FFF7EC, 0x60FFEED8)) else intArrayOf(tone(0xFAFFFFFF, 0x9EFFF6FC),
+            tone(0x88FFE6C0, 0x7EFFDBB1), rimTint ?: tone(0x66C99AB0, 0x66C99AB0),
+            tone(0xEBFFF8F0, 0x78FFEED8)), if (veil) null else floatArrayOf(0f, 0.29f, 0.58f, 1f))
+        if (veil) return@with
+        dome.rewind()
+        dome.moveTo(x, y)
+        dome.lineTo(shape.right, y)
+        dome.lineTo(shape.right, y + h * 0.14f)
+        dome.cubicTo(x + w * 0.72f, y + h * 0.37f, x + w * 0.28f, y + h * 0.42f, x, y + h * 0.28f)
+        dome.close()
+        val sheenTop = if (mutedSheen) 0x26FFFFFF else tone(0x6CFFFFFF, 0x2CFFF4FB)
+        sheen = vertical(h * 0.36f, intArrayOf(sheenTop,
+            if (mutedSheen) 0x08FFFFFF else tone(0x1EFFFFFF, 0x08FFF4FB), withAlpha(sheenTop, 0)),
+            floatArrayOf(0f, 0.50f, 1f))
+        bounce = RadialGradient(shape.right - w * 0.12f, shape.bottom - h * 0.07f,
+            maxOf(w * 0.44f, h * 0.32f), caustic, withAlpha(caustic, 0), Shader.TileMode.CLAMP)
+        val innerTop = tone(if (mutedSheen) 0x68FFFFFF else 0xF8FFFFFF, 0x54FFF5FC)
+        innerLight = vertical(h, intArrayOf(innerTop, withAlpha(innerTop, 0), withAlpha(innerTop, 0),
+            tone(if (mutedSheen) 0x40FFFFFF else 0x8CFFFFFF, 0x28FFF5FC)), floatArrayOf(0f, 0.36f, 0.80f, 1f))
+    }
+
+    private fun drawDepth(canvas: Canvas) {
+        // A few very low-alpha concentric passes, restricted to the exterior so glass stays clear.
+        val saved = canvas.save()
+        canvas.clipOutPath(glassPath)
+        canvas.translate(0f, palette.px(1.1f))
+        paint.style = Paint.Style.STROKE
+        for (step in 4 downTo 1) {
+            paint.strokeWidth = palette.px(step * 2f)
+            fill(withAlpha(palette.glassShadow, Color.alpha(palette.glassShadow) / (step + 5)))
+            canvas.drawRoundRect(shape, radius, radius, paint)
+        }
+        paint.style = Paint.Style.FILL
+        canvas.restoreToCount(saved)
     }
 
     override fun draw(canvas: Canvas) {
-        if (outer.isEmpty) return
-        shader(gradient ?: return)
-        canvas.drawRoundRect(outer, radius, radius, paint)
+        val fill = body ?: return
+        if (raised) drawDepth(canvas)
+        shader(fill)
+        canvas.drawRoundRect(shape, radius, radius, paint)
+        if (!veil) {
+            val saved = canvas.save()
+            canvas.clipPath(glassPath)
+            sheen?.let { shader(it); canvas.drawPath(dome, paint) }
+            bounce?.let { shader(it); canvas.drawRect(shape, paint) }
+            canvas.restoreToCount(saved)
+        }
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1f
-        fill(edge)
-        canvas.drawRoundRect(outer, radius, radius, paint)
-        refraction?.let {
+        rim?.let {
+            val r = (radius - palette.px(0.625f)).coerceAtLeast(0f)
+            paint.strokeWidth = palette.px(if (veil) 1f else 1.25f)
             shader(it)
-            val r = (radius - 1f).coerceAtLeast(0f)
+            canvas.drawRoundRect(outer, r, r, paint)
+        }
+        innerLight?.let {
+            val r = (radius - palette.px(1.1f)).coerceAtLeast(0f)
+            paint.strokeWidth = palette.px(1f)
+            shader(it)
             canvas.drawRoundRect(inner, r, r, paint)
         }
         paint.style = Paint.Style.FILL
@@ -176,58 +279,74 @@ private open class GlazedDrawable(
 }
 
 internal fun GlassCardDrawable(palette: PorcelainPalette, radiusDp: Int, isOverlay: Boolean = false): Drawable =
-    with(palette) {
-        GlazedDrawable(
-            if (isOverlay) overlayFillTop else cardFillTop, if (isOverlay) overlayFillBot else cardFillBot,
-            cardEdge, pearlHighlight, dp(radiusDp).toFloat()
-        )
+    LiquidGlassDrawable(palette, if (isOverlay) palette.overlayFill else palette.cardFill, radiusDp.toFloat(), raised = true)
+
+internal fun GlassWorkspaceDrawable(palette: PorcelainPalette, radiusDp: Int): Drawable =
+    LiquidGlassDrawable(palette, palette.workspaceFill, radiusDp.toFloat(), veil = true)
+
+internal fun View.clipGlassViewport(palette: PorcelainPalette, radiusDp: Int) {
+    outlineProvider = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            outline.setRoundRect(0, 0, view.width, view.height, palette.px(radiusDp.toFloat()))
+        }
     }
+    clipToOutline = true
+}
+
+internal fun View.liftGlass(palette: PorcelainPalette, elevationDp: Int) {
+    elevation = palette.px(elevationDp.toFloat())
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        outlineAmbientShadowColor = palette.glassShadow
+        outlineSpotShadowColor = palette.glassShadow
+    }
+}
 
 private const val PRESSED = 16842919 // framework state_pressed
 private const val FOCUSED = 16842908 // framework state_focused
 private const val CHECKED = 16842912 // framework state_checked
 
 internal fun PrimaryButtonDrawable(palette: PorcelainPalette, radiusDp: Int): StateListDrawable = with(palette) {
-    fun glaze(start: Int, end: Int, edge: Int = roseBorder) =
-        GlazedDrawable(start, end, edge, 0x66FFF4F9, dp(radiusDp).toFloat())
+    fun face(start: Int, end: Int, edge: Int = roseBorder) =
+        LiquidGlassDrawable(this, intArrayOf(start, end), radiusDp.toFloat(), edge, mutedSheen = true)
     StateListDrawable().apply {
-        addState(intArrayOf(PRESSED), glaze(primaryEnd, if (dark) 0xFF662640.toInt() else 0xFF75304A.toInt()))
-        addState(intArrayOf(FOCUSED), glaze(primaryStart, primaryEnd, accent))
-        addState(intArrayOf(), glaze(primaryStart, primaryEnd))
+        addState(intArrayOf(PRESSED), face(primaryEnd, tone(0xFF75304A, 0xFF662640)))
+        addState(intArrayOf(FOCUSED), face(primaryStart, primaryEnd, accent))
+        addState(intArrayOf(), face(primaryStart, primaryEnd))
     }
 }
 
 internal fun GlassButtonDrawable(
     palette: PorcelainPalette, radiusDp: Int, tintSoft: Boolean = false, tint: Int = palette.accentSoft
 ): StateListDrawable = with(palette) {
-    fun glaze(start: Int, end: Int, edge: Int = roseBorder) =
-        GlazedDrawable(start, end, edge, pearlHighlight, dp(radiusDp).toFloat())
+    fun face(colors: IntArray, edge: Int = roseBorder) = LiquidGlassDrawable(this, colors, radiusDp.toFloat(), edge)
     StateListDrawable().apply {
-        addState(intArrayOf(PRESSED), glaze(tint, tint, accent))
-        addState(intArrayOf(FOCUSED), glaze(overlayFillTop, tint, accent))
-        addState(intArrayOf(), glaze(if (tintSoft) tint else cardFillTop, if (tintSoft) tint else cardFillBot))
+        addState(intArrayOf(PRESSED), face(intArrayOf(tint, tint), accent))
+        addState(intArrayOf(FOCUSED), face(intArrayOf(overlayFill.first(), tint), accent))
+        addState(intArrayOf(), face(if (tintSoft) intArrayOf(tint, tint) else cardFill))
     }
 }
 
-internal fun PillDrawable(bgColor: Int, strokeColor: Int): GradientDrawable = GradientDrawable().apply {
-    // The platform clamps an oversized radius to half the shorter edge.
-    cornerRadius = 999f
-    setColor(bgColor)
-    setStroke(1, strokeColor)
-}
+internal fun PillDrawable(palette: PorcelainPalette, bgColor: Int, strokeColor: Int): Drawable =
+    LiquidGlassDrawable(palette, intArrayOf(bgColor, withAlpha(bgColor, Color.alpha(bgColor) * 4 / 5)),
+        999f, strokeColor, mutedSheen = true)
 
 internal fun InputBoxDrawable(palette: PorcelainPalette, radiusDp: Int): StateListDrawable = with(palette) {
-    fun glaze(edge: Int) = GlazedDrawable(cardFillTop, overlayFillBot, edge, pearlHighlight, dp(radiusDp).toFloat())
+    fun face(edge: Int? = null) = LiquidGlassDrawable(this,
+        intArrayOf(tone(0x90FFFFFF, 0xA641303C), tone(0x68FFF9F6, 0x88291D26)), radiusDp.toFloat(), edge)
     StateListDrawable().apply {
-        addState(intArrayOf(FOCUSED), glaze(accent))
-        addState(intArrayOf(PRESSED), glaze(accent))
-        addState(intArrayOf(), glaze(cardEdge))
+        addState(intArrayOf(FOCUSED), face(accent))
+        addState(intArrayOf(PRESSED), face(accent))
+        addState(intArrayOf(), face())
     }
+}
+
+internal fun InputPopupDrawable(palette: PorcelainPalette, radiusDp: Int): Drawable = with(palette) {
+    LiquidGlassDrawable(this, intArrayOf(tone(0xFFFFFCFA, 0xFF41313C), tone(0xFFF5E7EE, 0xFF2D212A)), radiusDp.toFloat())
 }
 
 private class ControlFace(
-    palette: PorcelainPalette, w: Int, h: Int, top: Int, bottom: Int, edge: Int, pearl: Int
-) : GlazedDrawable(top, bottom, edge, pearl, palette.px(h / 2f)) {
+    palette: PorcelainPalette, w: Int, h: Int, top: Int, bottom: Int, edge: Int, colored: Boolean = false
+) : LiquidGlassDrawable(palette, intArrayOf(top, bottom), h / 2f, edge, mutedSheen = colored) {
     private val width = palette.dp(w)
     private val height = palette.dp(h)
     override fun getIntrinsicWidth() = width
@@ -235,13 +354,13 @@ private class ControlFace(
 }
 
 internal fun RoseSwitchThumbDrawable(palette: PorcelainPalette): Drawable = with(palette) {
-    ControlFace(this, 20, 20, onPrimary, pearl, roseBorder, Color.WHITE)
+    ControlFace(this, 20, 20, onPrimary, pearl, roseBorder)
 }
 
 internal fun RoseSwitchTrackDrawable(palette: PorcelainPalette): StateListDrawable = with(palette) {
     fun face(on: Boolean) = ControlFace(
         this, 44, 24, if (on) primaryStart else trackOffTop, if (on) primaryEnd else trackOffBot,
-        roseBorder, if (on) 0x50FFF5FC else pearlHighlight
+        roseBorder, colored = on
     )
     object : StateListDrawable() {
         override fun getPadding(padding: Rect): Boolean {
@@ -326,5 +445,263 @@ internal class RoseSeekBarThumbDrawable(private val palette: PorcelainPalette) :
         canvas.drawCircle(x, y, (r - 1f).coerceAtLeast(0f), paint)
         shader(core ?: return)
         canvas.drawCircle(x, y, r * 0.68f, paint)
+    }
+}
+
+/** The rail straddles the physical right edge; only this 24dp view accepts scrub gestures. */
+internal class ChampagneGlowScrollbarView(context: Context, private val palette: PorcelainPalette) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val maskMode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+    // The full touch strip is inside the frame; its optical halo can paint into the gutter.
+    private val edgeX = palette.dp(24).toFloat()
+    private val thumbX = edgeX - palette.px(5f)
+    private val railHalfWidth = palette.px(8f)
+    private val aura = LinearGradient(edgeX - railHalfWidth, 0f, edgeX + railHalfWidth, 0f,
+        if (palette.dark) intArrayOf(0x00DA9E9B, 0x40DA9E9B, 0x76ECC8A1, 0xB2FFF4E7.toInt(), 0x6BE6A7C5, 0x00E6A7C5)
+        else intArrayOf(0x00F0C4B9, 0x4DF0C4B9, 0xA6FFE8C6.toInt(), 0xCCFFF9E9.toInt(), 0x8CEFC4D2.toInt(), 0x00EFC4D2),
+        floatArrayOf(0f, 0.20f, 0.42f, 0.50f, 0.63f, 1f), Shader.TileMode.CLAMP)
+    private val cutHalo = LinearGradient(edgeX - palette.px(4f), 0f, edgeX + palette.px(4f), 0f,
+        intArrayOf(0x00EDC3CE, 0x70EDC3CE, 0xB8FFF4D9.toInt(), 0x70EDC3CE, 0x00EDC3CE),
+        floatArrayOf(0f, 0.27f, 0.50f, 0.73f, 1f), Shader.TileMode.CLAMP)
+    private val cutColor = palette.tone(0xEBFFFDF2, 0xB3FFF5E8)
+    private val halo = RadialGradient(0f, 0f, 1f,
+        intArrayOf(0xCCFFFAF0.toInt(), 0x9AF9ECD5.toInt(), 0x52EAD0D6, 0x24E3D6DD, 0x00E3D6DD),
+        floatArrayOf(0f, 0.22f, 0.46f, 0.64f, 1f), Shader.TileMode.CLAMP)
+    private val edgeWhisper = RadialGradient(0f, 0f, 1f,
+        intArrayOf(0x00D9A2B8, 0x38D9A2B8, 0x00D9A2B8), floatArrayOf(0f, 0.56f, 1f), Shader.TileMode.CLAMP)
+    private val beam = LinearGradient(0f, 0f, 0f, 100f,
+        intArrayOf(0x00FFFAF0, 0xB8FFF9E9.toInt(), 0xFFFFFEF5.toInt(), 0xFFFFFEF5.toInt(), 0xB8FFF9E9.toInt(), 0x00FFFAF0),
+        floatArrayOf(0f, 0.20f, 0.45f, 0.55f, 0.80f, 1f), Shader.TileMode.CLAMP)
+    private val spindle = Path().apply {
+        moveTo(50f, 0f)
+        cubicTo(50f, 20f, 0f, 28f, 0f, 50f)
+        cubicTo(0f, 72f, 50f, 80f, 50f, 100f)
+        cubicTo(50f, 80f, 100f, 72f, 100f, 50f)
+        cubicTo(100f, 28f, 50f, 20f, 50f, 0f)
+        close()
+    }
+    private var cornerFade: Shader? = null
+    private var scroller: ScrollView? = null
+    private var child: View? = null
+    private var listening = false
+    private var range = 0
+    private var railTop = 0f
+    private var travel = 0f
+    private var thumbTop = 0f
+    private var thumbHeight = 0f
+    private var activePointer = -1
+    private var grabOffset = 0f
+    private var glow = REST_GLOW
+    private var glowTarget = REST_GLOW
+    private val animator = ValueAnimator().apply {
+        interpolator = DecelerateInterpolator()
+        addUpdateListener { glow = it.animatedValue as Float; invalidate() }
+    }
+    private val settle = Runnable { if (activePointer == -1) animateGlow(REST_GLOW, 260L) }
+    private val onChildLayout = OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateThumb() }
+    private val onViewportLayout = OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        bindChild()
+        updateThumb()
+    }
+    private val onScroll = OnScrollChangeListener { _, _, y, _, oldY ->
+        updateThumb()
+        if (y != oldY && range > 0) boost()
+    }
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO // Native ScrollView remains accessible.
+    }
+
+    fun attachTo(scrollView: ScrollView) {
+        if (scroller !== scrollView) {
+            stopListening()
+            scroller = scrollView
+        }
+        scrollView.isVerticalScrollBarEnabled = false
+        if (isAttachedToWindow) startListening()
+    }
+
+    fun overlayLayoutParams() = FrameLayout.LayoutParams(palette.dp(24),
+        FrameLayout.LayoutParams.MATCH_PARENT, Gravity.TOP or Gravity.RIGHT)
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        startListening()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopListening()
+        super.onDetachedFromWindow()
+    }
+
+    private fun startListening() {
+        val scroll = scroller ?: return
+        if (listening) return
+        listening = true
+        scroll.setOnScrollChangeListener(onScroll)
+        scroll.addOnLayoutChangeListener(onViewportLayout)
+        bindChild()
+        updateThumb()
+    }
+
+    private fun bindChild() {
+        val next = scroller?.getChildAt(0)
+        if (child === next) return
+        child?.removeOnLayoutChangeListener(onChildLayout)
+        child = next
+        next?.addOnLayoutChangeListener(onChildLayout)
+    }
+
+    private fun stopListening() {
+        if (!listening) return
+        scroller?.setOnScrollChangeListener(null as OnScrollChangeListener?)
+        scroller?.removeOnLayoutChangeListener(onViewportLayout)
+        child?.removeOnLayoutChangeListener(onChildLayout)
+        child = null
+        listening = false
+        if (activePointer != -1) parent?.requestDisallowInterceptTouchEvent(false)
+        activePointer = -1
+        removeCallbacks(settle)
+        animator.cancel()
+        glow = REST_GLOW
+        glowTarget = REST_GLOW
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        val fade = minOf(palette.px(24f), h / 2f)
+        cornerFade = if (h > 0) LinearGradient(0f, 0f, 0f, h.toFloat(),
+            intArrayOf(Color.TRANSPARENT, Color.BLACK, Color.BLACK, Color.TRANSPARENT),
+            floatArrayOf(0f, fade / h, 1f - fade / h, 1f), Shader.TileMode.CLAMP) else null
+        updateThumb()
+    }
+
+    private fun updateThumb() {
+        val scroll = scroller ?: return
+        val viewport = (scroll.height - scroll.paddingTop - scroll.paddingBottom).coerceAtLeast(0)
+        val margins = child?.layoutParams as? ViewGroup.MarginLayoutParams
+        val content = (child?.height ?: 0) + (margins?.topMargin ?: 0) + (margins?.bottomMargin ?: 0)
+        range = if (viewport > 0) (content - viewport).coerceAtLeast(0) else 0
+        railTop = minOf(palette.px(22f), height * 0.15f)
+        val length = height - 2f * railTop
+        val maxThumb = length * 0.45f
+        thumbHeight = if (range > 0) (length * viewport / content)
+            .coerceIn(minOf(palette.px(52f), maxThumb), maxThumb) else 0f
+        travel = length - thumbHeight
+        thumbTop = railTop + if (range > 0) travel * scroll.scrollY.coerceIn(0, range) / range else 0f
+        invalidate()
+    }
+
+    private fun animateGlow(target: Float, durationMs: Long) {
+        if (target == glowTarget) return
+        glowTarget = target
+        animator.cancel()
+        animator.setFloatValues(glow, target)
+        animator.duration = durationMs
+        animator.start()
+    }
+
+    private fun boost() {
+        animateGlow(1f, 105L)
+        removeCallbacks(settle)
+        if (activePointer == -1) postDelayed(settle, 650L)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val fade = cornerFade ?: return
+        val left = edgeX - railHalfWidth
+        val right = edgeX + railHalfWidth
+        val bottom = height.toFloat()
+        val rail = canvas.saveLayer(left, 0f, right, bottom, null)
+        paint.color = Color.WHITE
+        paint.shader = aura
+        canvas.drawRect(left, 0f, right, bottom, paint)
+        paint.shader = cutHalo
+        canvas.drawRect(edgeX - palette.px(4f), 0f, edgeX + palette.px(4f), bottom, paint)
+        paint.shader = null
+        paint.color = cutColor
+        val halfCut = palette.px(0.75f)
+        canvas.drawRect(edgeX - halfCut, 0f, edgeX + halfCut, bottom, paint)
+        paint.color = Color.WHITE
+        paint.shader = fade
+        paint.xfermode = maskMode
+        canvas.drawRect(left, 0f, right, bottom, paint)
+        paint.xfermode = null
+        canvas.restoreToCount(rail)
+        if (thumbHeight <= 0f) return
+
+        val activity = ((glow - REST_GLOW) / (1f - REST_GLOW)).coerceIn(0f, 1f)
+        val halfHalo = palette.px((21f + 5f * activity) / 2f)
+        val halfBody = thumbHeight / 2f
+        val haloLayer = canvas.save()
+        canvas.translate(thumbX, thumbTop + halfBody)
+        canvas.scale(halfHalo, halfBody + palette.px(22f))
+        paint.alpha = (glow * 255).roundToInt()
+        if (!palette.dark) {
+            paint.shader = edgeWhisper
+            canvas.drawCircle(0f, 0f, 1f, paint)
+        }
+        paint.shader = halo
+        canvas.drawCircle(0f, 0f, 1f, paint)
+        canvas.restoreToCount(haloLayer)
+
+        val beamWidth = palette.px(3.8f + 1.2f * activity)
+        val beamLayer = canvas.save()
+        canvas.translate(thumbX - beamWidth / 2f, thumbTop)
+        canvas.scale(beamWidth / 100f, thumbHeight / 100f)
+        paint.alpha = 255 // Retain the ivory center even while the halo settles.
+        paint.shader = beam
+        canvas.drawPath(spindle, paint)
+        canvas.restoreToCount(beamLayer)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val scroll = scroller ?: return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (range <= 0 || travel <= 0f) return false
+                activePointer = event.getPointerId(0)
+                parent.requestDisallowInterceptTouchEvent(true)
+                scroll.fling(0)
+                grabOffset = if (abs(event.y - thumbTop - thumbHeight / 2f) <= thumbHeight / 2f)
+                    event.y - thumbTop else thumbHeight / 2f
+                boost()
+                scrub(scroll, event.y)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val index = event.findPointerIndex(activePointer)
+                if (index >= 0) scrub(scroll, event.getY(index))
+            }
+            MotionEvent.ACTION_POINTER_UP -> if (event.getPointerId(event.actionIndex) == activePointer) {
+                val index = if (event.actionIndex == 0) 1 else 0
+                activePointer = event.getPointerId(index)
+                grabOffset = event.getY(index) - thumbTop
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val index = event.findPointerIndex(activePointer)
+                if (event.actionMasked == MotionEvent.ACTION_UP && index >= 0) {
+                    scrub(scroll, event.getY(index))
+                    performClick()
+                }
+                activePointer = -1
+                parent.requestDisallowInterceptTouchEvent(false)
+                boost()
+            }
+        }
+        return true
+    }
+
+    private fun scrub(scroll: ScrollView, y: Float) {
+        if (range <= 0 || travel <= 0f) return
+        val target = ((y - grabOffset - railTop) / travel).coerceIn(0f, 1f) * range
+        scroll.scrollTo(scroll.scrollX, target.roundToInt())
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
+    private companion object {
+        const val REST_GLOW = 0.88f
     }
 }

@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
@@ -67,7 +68,17 @@ class GameOverlayController(private val activity: Activity) {
         }
     }
     private val ball = BallView(activity, palette)
-    private val panel = FrameLayout(activity)
+    private var panelGlow: ChampagneGlowScrollbarView? = null
+    private val panel = object : FrameLayout(activity) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            // The content, not the glow, determines the wrap-content panel height.
+            panelGlow?.let { glow ->
+                glow.measure(MeasureSpec.makeMeasureSpec(glow.layoutParams.width, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(measuredHeight, MeasureSpec.EXACTLY))
+            }
+        }
+    }
     private lateinit var panelBody: LinearLayout
     private lateinit var quickRows: LinearLayout
     private lateinit var quickScroll: CappedScrollView
@@ -124,6 +135,8 @@ class GameOverlayController(private val activity: Activity) {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         )
+        root.clipChildren = false
+        root.clipToPadding = false
         root.isClickable = false
         root.isFocusable = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) root.isForceDarkAllowed = false
@@ -245,7 +258,6 @@ class GameOverlayController(private val activity: Activity) {
             topMargin = dp(140)
         }
 
-        ball.elevation = dp(10).toFloat()
         ball.setOnClickListener { togglePanel() }
         ball.setOnTouchListener(object : View.OnTouchListener {
             private var downRawX = 0f
@@ -292,8 +304,9 @@ class GameOverlayController(private val activity: Activity) {
     private fun buildPanel() {
         panel.removeAllViews()
         panel.background = GlassCardDrawable(palette, 20, isOverlay = true)
-        panel.clipToOutline = true
-        panel.elevation = dp(8).toFloat()
+        panel.clipChildren = false
+        panel.clipToPadding = false
+        panel.liftGlass(palette, 8)
         panel.layoutParams = FrameLayout.LayoutParams(dp(312), wrap, Gravity.TOP or Gravity.LEFT)
         panel.isClickable = true
         statusTone = null
@@ -301,9 +314,14 @@ class GameOverlayController(private val activity: Activity) {
         shownLogs = null
 
         // An outer scroll fallback keeps every action reachable in landscape and with large text.
-        panelScroll = CappedScrollView(activity).apply { isVerticalScrollBarEnabled = false }
+        panelScroll = CappedScrollView(activity).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            clipToPadding = false
+            clipGlassViewport(palette, 20)
+        }
         panel.addView(panelScroll, FrameLayout.LayoutParams(match, wrap))
-        panelBody = vertical().apply { pad(12, 12) }
+        panelBody = vertical().apply { setPadding(dp(12), dp(12), dp(27), dp(12)) }
         panelScroll.addView(panelBody, FrameLayout.LayoutParams(match, wrap))
         val shimmer = View(activity).apply {
             background = GradientDrawable(
@@ -451,7 +469,7 @@ class GameOverlayController(private val activity: Activity) {
         panelBody.append(diagnostics, gap = 9)
         diagText = label(size = 10.5f, ink = palette.unreadInk).apply {
             typeface = Typeface.MONOSPACE
-            background = PillDrawable(palette.unreadSoft, withAlpha(palette.unread, 92))
+            background = PillDrawable(palette, palette.unreadSoft, withAlpha(palette.unread, 92))
             pad(12, 7)
         }
         panelBody.append(diagText, gap = 4)
@@ -469,6 +487,10 @@ class GameOverlayController(private val activity: Activity) {
         }
         logScroll.addView(logText, FrameLayout.LayoutParams(match, wrap))
         panelBody.append(logScroll, gap = 6)
+        panelGlow = ChampagneGlowScrollbarView(activity, palette).also { glow ->
+            panel.addView(glow, glow.overlayLayoutParams().apply { height = 0 })
+            glow.attachTo(panelScroll)
+        }
     }
 
     private fun addSwitch(text: String, onChange: (Boolean) -> Unit): ToggleRow {
@@ -547,7 +569,7 @@ class GameOverlayController(private val activity: Activity) {
         }
         val usableWidth = root.width - safeInsets.left - safeInsets.right
         val usableHeight = root.height - safeInsets.top - safeInsets.bottom
-        val width = minOf(dp(312), usableWidth - dp(12)).coerceAtLeast(1)
+        val width = minOf(dp(312), usableWidth - dp(14)).coerceAtLeast(1)
         // On a narrow portrait display, leave room for the ball immediately above or below the panel.
         val reserveBall = usableWidth < width + size.width + dp(22) && usableHeight >= dp(310)
         panelScroll.maxHeight = (usableHeight - dp(12) - if (reserveBall) size.height + dp(6) else 0).coerceAtLeast(1)
@@ -568,7 +590,7 @@ class GameOverlayController(private val activity: Activity) {
         val h = panel.measuredHeight
         val gap = dp(6)
         val minX = safeInsets.left + gap
-        val maxX = (root.width - safeInsets.right - w - gap).coerceAtLeast(minX)
+        val maxX = (root.width - safeInsets.right - w - dp(8)).coerceAtLeast(minX)
         val minY = safeInsets.top + gap
         val maxY = (root.height - safeInsets.bottom - h - gap).coerceAtLeast(minY)
         val rightOfBall = anchor.leftMargin + anchor.width + gap
@@ -690,7 +712,7 @@ class GameOverlayController(private val activity: Activity) {
             }
             statusPill.text = tone
             statusPill.setTextColor(ink)
-            statusPill.background = PillDrawable(soft, edge)
+            statusPill.background = PillDrawable(palette, soft, edge)
         }
         if (running != stopButtonStyled) {
             stopButtonStyled = running
@@ -745,11 +767,11 @@ class GameOverlayController(private val activity: Activity) {
     // 悬浮球（自绘，避免任何资源依赖）
     // ------------------------------------------------------------------
     private enum class BallState(val description: String, val dot: Int) {
-        RUNNING("运行中", 0xFF489985.toInt()),
+        RUNNING("运行中", 0xFF328765.toInt()),
         BUSY("执行中", 0xFFE5A94C.toInt()),
         TRIPPED("已熔断", 0xFFD6456B.toInt()),
-        WAITING("等待游戏会话", 0xFFA68E9B.toInt()),
-        PAUSED("已暂停", 0xFFA68E9B.toInt())
+        WAITING("等待游戏会话", 0xFF799486.toInt()),
+        PAUSED("已暂停", 0xFF628A77.toInt())
     }
 
     private class BallView(activity: Activity, private var palette: PorcelainPalette) : View(activity) {
@@ -759,11 +781,15 @@ class GameOverlayController(private val activity: Activity) {
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
-        private val reflection = RectF()
+        private val silhouette = Path()
+        private val crescent = Path()
+        private val inner = RectF()
         private var shadow: Shader? = null
-        private var glaze: Shader? = null
+        private var glass: Shader? = null
         private var rim: Shader? = null
-        private var highlight: Shader? = null
+        private var specular: Shader? = null
+        private var caustic: Shader? = null
+        private var bottomReflection: Shader? = null
         private var radius = 0f
 
         init {
@@ -774,13 +800,15 @@ class GameOverlayController(private val activity: Activity) {
                     val inset = palette.dp(4)
                     if (view.width <= inset * 2 || view.height <= inset * 2) return
                     outline.setOval(inset, inset, view.width - inset, view.height - inset)
-                    outline.alpha = 0.32f
+                    outline.alpha = 0.4f
                 }
             }
+            liftGlass(palette, 10)
         }
 
         fun restyle(palette: PorcelainPalette) {
             this.palette = palette
+            liftGlass(palette, 10)
             prepare(width, height)
             invalidateOutline()
             invalidate()
@@ -796,56 +824,89 @@ class GameOverlayController(private val activity: Activity) {
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = prepare(w, h)
 
         private fun prepare(w: Int, h: Int) {
-            if (w <= 0 || h <= 0) return
+            if (w <= 0 || h <= 0) {
+                glass = null
+                return
+            }
             val x = w / 2f
             val y = h / 2f
-            radius = minOf(x, y) * 0.85f
+            val r = minOf(x, y) * 0.85f
+            radius = r
+            silhouette.rewind()
+            silhouette.moveTo(x + r * 0.12f, y - r)
+            silhouette.cubicTo(x + r * 0.73f, y - r, x + r, y - r * 0.42f, x + r, y + r * 0.06f)
+            silhouette.cubicTo(x + r, y + r * 0.68f, x + r * 0.58f, y + r, x, y + r)
+            silhouette.cubicTo(x - r * 0.63f, y + r, x - r, y + r * 0.59f, x - r, y + r * 0.08f)
+            silhouette.cubicTo(x - r, y - r * 0.49f, x - r * 0.43f, y - r, x + r * 0.12f, y - r)
+            silhouette.close()
+            crescent.rewind()
+            crescent.moveTo(x - r * 0.86f, y - r * 0.11f)
+            crescent.cubicTo(x - r * 0.69f, y - r * 0.81f, x + r * 0.18f, y - r * 1.02f, x + r * 0.64f, y - r * 0.64f)
+            crescent.cubicTo(x + r * 0.13f, y - r * 0.83f, x - r * 0.53f, y - r * 0.65f, x - r * 0.86f, y - r * 0.11f)
+            crescent.close()
             shadow = RadialGradient(x, y + palette.px(1.5f), minOf(x, y),
                 intArrayOf(palette.ballShadow, palette.ballShadow, withAlpha(palette.ballShadow, 0)),
-                floatArrayOf(0f, 0.75f, 1f), Shader.TileMode.CLAMP)
-            glaze = LinearGradient(x - radius / 2f, y - radius, x + radius / 2f, y + radius,
-                palette.ballTop, palette.ballBot, Shader.TileMode.CLAMP)
-            rim = LinearGradient(x - radius, y - radius, x + radius, y + radius,
-                intArrayOf(palette.ballRing, palette.roseBorder, palette.ballRing), null, Shader.TileMode.CLAMP)
-            reflection.set(x - radius * 0.86f, y - radius * 0.86f, x + radius * 0.86f, y + radius * 0.86f)
-            highlight = LinearGradient(0f, reflection.top, 0f, y,
-                palette.pearlHighlight, withAlpha(palette.pearlHighlight, 0), Shader.TileMode.CLAMP)
+                floatArrayOf(0f, 0.71f, 1f), Shader.TileMode.CLAMP)
+            glass = LinearGradient(x - r, y - r, x + r, y + r, intArrayOf(palette.ballTop,
+                palette.tone(0x83FFF9F7, 0x9B47323F), palette.ballBot), floatArrayOf(0f, 0.50f, 1f), Shader.TileMode.CLAMP)
+            rim = LinearGradient(x - r, y - r, x + r, y + r,
+                intArrayOf(palette.tone(0xFFFFFFFF, 0xD9FFF6FC), palette.roseBorder, palette.ballRing),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+            specular = LinearGradient(x, y - r, x - r * 0.55f, y - r * 0.16f,
+                palette.tone(0xFFFFFFFF, 0xE8FFF6FC), 0x16FFFFFF, Shader.TileMode.CLAMP)
+            caustic = RadialGradient(x + r * 0.31f, y + r * 0.82f, r * 0.78f,
+                palette.tone(0xAAFFE9BD, 0x6AFFDEAA), 0x00FFE9BD, Shader.TileMode.CLAMP)
+            inner.set(x - r * 0.85f, y - r * 0.85f, x + r * 0.85f, y + r * 0.85f)
+            bottomReflection = LinearGradient(x - r * 0.65f, y, x + r * 0.52f, y + r,
+                0x00FFF1D9, palette.tone(0xF2FFF8EB, 0x9DFFE2BB), Shader.TileMode.CLAMP)
             glyph.textSize = palette.px(23f)
         }
 
         override fun onDraw(canvas: Canvas) {
             val x = width / 2f
             val y = height / 2f
-            if (glaze == null) return
+            val fill = glass ?: return
             face.style = Paint.Style.FILL
             face.color = Color.WHITE
+            val depth = canvas.save()
+            canvas.clipOutPath(silhouette)
             face.shader = shadow
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), face)
-            face.shader = glaze
-            canvas.drawCircle(x, y, radius, face)
+            canvas.restoreToCount(depth)
+            face.shader = fill
+            canvas.drawPath(silhouette, face)
+            val clip = canvas.save()
+            canvas.clipPath(silhouette)
+            face.shader = caustic
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), face)
+            face.shader = specular
+            canvas.drawPath(crescent, face)
+            canvas.restoreToCount(clip)
             face.style = Paint.Style.STROKE
-            face.strokeWidth = palette.px(1f)
-            face.shader = rim
-            canvas.drawCircle(x, y, radius, face)
-            face.strokeWidth = palette.px(1.6f)
+            face.strokeWidth = palette.px(1.25f)
             face.strokeCap = Paint.Cap.ROUND
-            face.shader = highlight
-            canvas.drawArc(reflection, 196f, 148f, false, face)
+            face.shader = rim
+            canvas.drawPath(silhouette, face)
+            face.strokeWidth = palette.px(1.1f)
+            face.shader = bottomReflection
+            canvas.drawArc(inner, 22f, 109f, false, face)
             face.shader = null
             face.style = Paint.Style.FILL
 
             val baseline = y - (glyph.ascent() + glyph.descent()) / 2f
-            glyph.color = if (palette.dark) palette.canvasBase else palette.onPrimary
-            canvas.drawText("农", x, baseline + palette.px(1f), glyph)
-            glyph.color = palette.accentInk
+            glyph.color = palette.tone(0xB0FFFFFF, 0xBA21151D)
+            canvas.drawText("农", x, baseline + palette.px(0.75f), glyph)
+            glyph.color = palette.textPrimary
             canvas.drawText("农", x, baseline, glyph)
 
-            val dotX = x + radius * 0.69f
-            val dotY = y - radius * 0.72f
-            face.color = if (palette.dark) palette.canvasBase else palette.onPrimary
-            canvas.drawCircle(dotX, dotY, palette.px(5.4f), face)
-            face.color = state.dot
+            val dotX = x + radius * 0.61f
+            val dotY = y - radius * 0.58f
+            face.color = palette.tone(0xEFFFF9F1, 0xCCFFEADB)
             canvas.drawCircle(dotX, dotY, palette.px(3.8f), face)
+            face.color = state.dot
+            canvas.drawCircle(dotX, dotY, palette.px(2.75f), face)
+            face.color = 0xBFFFFFFF.toInt()
+            canvas.drawCircle(dotX - palette.px(0.6f), dotY - palette.px(0.7f), palette.px(0.75f), face)
         }
     }
 }
