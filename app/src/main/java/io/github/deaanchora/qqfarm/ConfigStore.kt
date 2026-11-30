@@ -68,6 +68,10 @@ object ConfigStore {
 
     fun loadInApp(context: Context): FarmConfig = FarmConfig.fromPrefs(openPrefs(context))
 
+    fun saveExcludeFromRecents(context: Context, exclude: Boolean) {
+        openPrefs(context).edit().putBoolean(FarmConfig.K.EXCLUDE_FROM_RECENTS, exclude).apply()
+    }
+
     // ---------- QQ 进程内（悬浮面板） ----------
 
     fun openOverlayPrefs(context: Context): SharedPreferences =
@@ -82,6 +86,8 @@ object ConfigStore {
                 // Older overlays don't contain these keys; honor the module's settings until saved in-game.
                 smartSchedule = p.getBoolean(FarmConfig.K.SMART_SCHEDULE, base.smartSchedule),
                 notifyOnHarvest = p.getBoolean(FarmConfig.K.NOTIFY_ON_HARVEST, base.notifyOnHarvest),
+                excludeFromRecents = p.getBoolean(FarmConfig.K.EXCLUDE_FROM_RECENTS, base.excludeFromRecents),
+                autoRefreshUi = p.getBoolean(FarmConfig.K.AUTO_REFRESH_UI, base.autoRefreshUi),
                 ranchPlace = p.getBoolean(FarmConfig.K.RANCH_PLACE, base.ranchPlace),
                 mallDailyFree = p.getBoolean(FarmConfig.K.MALL_DAILY_FREE, base.mallDailyFree),
                 dailyShare = p.getBoolean(FarmConfig.K.DAILY_SHARE, base.dailyShare),

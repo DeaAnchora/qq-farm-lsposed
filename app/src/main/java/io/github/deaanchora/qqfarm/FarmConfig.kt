@@ -13,6 +13,8 @@ data class FarmConfig(
     var intervalMin: Int = 10,
     var smartSchedule: Boolean = true,
     var notifyOnHarvest: Boolean = true,
+    val excludeFromRecents: Boolean = true,
+    val autoRefreshUi: Boolean = true,
     var jitterPct: Int = 20,
     // 农场
     var harvest: Boolean = true,
@@ -49,6 +51,7 @@ data class FarmConfig(
         root.put("intervalMin", intervalMin)
         root.put("smartSchedule", smartSchedule)
         root.put("notifyOnHarvest", notifyOnHarvest)
+        root.put("autoRefreshUi", autoRefreshUi)
         root.put("jitterPct", jitterPct)
 
         val farm = JSONObject()
@@ -101,6 +104,8 @@ data class FarmConfig(
         edit.putInt(K.INTERVAL, intervalMin)
         edit.putBoolean(K.SMART_SCHEDULE, smartSchedule)
         edit.putBoolean(K.NOTIFY_ON_HARVEST, notifyOnHarvest)
+        edit.putBoolean(K.EXCLUDE_FROM_RECENTS, excludeFromRecents)
+        edit.putBoolean(K.AUTO_REFRESH_UI, autoRefreshUi)
         edit.putInt(K.JITTER, jitterPct)
         edit.putBoolean(K.HARVEST, harvest)
         edit.putBoolean(K.REMOVE_DEAD, removeDead)
@@ -132,6 +137,8 @@ data class FarmConfig(
         const val INTERVAL = "interval_min"
         const val SMART_SCHEDULE = "smart_schedule"
         const val NOTIFY_ON_HARVEST = "notify_on_harvest"
+        const val EXCLUDE_FROM_RECENTS = "exclude_from_recents"
+        const val AUTO_REFRESH_UI = "auto_refresh_ui"
         const val JITTER = "jitter_pct"
         const val HARVEST = "farm_harvest"
         const val REMOVE_DEAD = "farm_remove_dead"
@@ -164,6 +171,8 @@ data class FarmConfig(
                 enabled = p.getBoolean(K.ENABLED, d.enabled),
                 smartSchedule = p.getBoolean(K.SMART_SCHEDULE, d.smartSchedule),
                 notifyOnHarvest = p.getBoolean(K.NOTIFY_ON_HARVEST, d.notifyOnHarvest),
+                excludeFromRecents = p.getBoolean(K.EXCLUDE_FROM_RECENTS, d.excludeFromRecents),
+                autoRefreshUi = p.getBoolean(K.AUTO_REFRESH_UI, d.autoRefreshUi),
                 intervalMin = p.getInt(K.INTERVAL, d.intervalMin).coerceIn(3, 60),
                 jitterPct = p.getInt(K.JITTER, d.jitterPct).coerceIn(0, 50),
                 harvest = p.getBoolean(K.HARVEST, d.harvest),

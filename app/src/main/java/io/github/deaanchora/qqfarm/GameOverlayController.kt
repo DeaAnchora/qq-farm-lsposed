@@ -45,6 +45,7 @@ class GameOverlayController(private val activity: Activity) {
 
     private lateinit var swSmartSchedule: ToggleRow
     private lateinit var swNotifyOnHarvest: ToggleRow
+    private lateinit var swAutoRefreshUi: ToggleRow
     private lateinit var swFarmHarvest: ToggleRow
     private lateinit var swFarmCare: ToggleRow
     private lateinit var swFarmTask: ToggleRow
@@ -136,11 +137,11 @@ class GameOverlayController(private val activity: Activity) {
 
     private fun buildBall() {
         val size = dp(56)
-        val lp = FrameLayout.LayoutParams(size, size)
-        lp.gravity = Gravity.TOP or Gravity.START
-        lp.leftMargin = dp(12)
-        lp.topMargin = dp(140)
-        ball.layoutParams = lp
+        ball.layoutParams = FrameLayout.LayoutParams(size, size).apply {
+            gravity = Gravity.TOP or Gravity.START
+            leftMargin = dp(12)
+            topMargin = dp(140)
+        }
 
         ball.setOnTouchListener(object : View.OnTouchListener {
             private var downRawX = 0f
@@ -270,6 +271,9 @@ class GameOverlayController(private val activity: Activity) {
                     BridgeState.farmNextAt, BridgeState.ranchNextAt
                 )
             }
+        }
+        swAutoRefreshUi = addSwitch("操作后自动刷新游戏画面") { checked ->
+            GameHooks.saveAndPush(GameHooks.currentConfig().copy(autoRefreshUi = checked))
         }
         swFarmHarvest = addSwitch("农场：自动收菜/铲枯/补种") { checked ->
             val c = GameHooks.currentConfig()
@@ -500,6 +504,7 @@ class GameOverlayController(private val activity: Activity) {
         cfg = c
         swSmartSchedule.setCheckedSilently(c.smartSchedule)
         swNotifyOnHarvest.setCheckedSilently(c.notifyOnHarvest)
+        swAutoRefreshUi.setCheckedSilently(c.autoRefreshUi)
         swFarmHarvest.setCheckedSilently(c.harvest && c.plant && c.removeDead)
         swFarmCare.setCheckedSilently(c.care)
         swFarmTask.setCheckedSilently(c.farmDailyTask)

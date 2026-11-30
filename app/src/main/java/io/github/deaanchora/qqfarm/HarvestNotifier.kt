@@ -108,7 +108,7 @@ object HarvestNotifier {
         val now = System.currentTimeMillis()
         if (harvestAt < 0L || harvestAt > now + 30 * DAY_MS) return
         val previous = readSnapshot(context)
-        val pending = enabled && harvestAt > 0L
+        val pending = enabled && harvestAt > 0L && now - harvestAt <= DAY_MS
         val alreadyNotified = pending && sameTarget(harvestAt, previous.lastNotifiedAt)
         prefs(context).edit()
             .putBoolean(EXTRA_ENABLED, enabled)
@@ -135,15 +135,14 @@ object HarvestNotifier {
         if (!snap.enabled || snap.harvestAt <= 0L) return
         if (expectedHarvestAt > 0L && !sameTarget(snap.harvestAt, expectedHarvestAt)) return
         if (sameTarget(snap.harvestAt, snap.lastNotifiedAt)) return
-        if (System.currentTimeMillis() + 3_000L < snap.harvestAt) {
-            armAlarm(context, snap.harvestAt)
-            return
-        }
-        deliverHarvest(context, snap)
+        restorePending(context, snap)
     }
 
     fun rearmIfPending(context: Context) {
-        val snap = readSnapshot(context)
+        restorePending(context, readSnapshot(context))
+    }
+
+    private fun restorePending(context: Context, snap: NotifySnapshot) {
         if (snap.pendingHarvestAt <= 0L) return
         val now = System.currentTimeMillis()
         when {

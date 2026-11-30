@@ -2,9 +2,11 @@ package io.github.deaanchora.qqfarm
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -26,6 +28,8 @@ class MainActivity : Activity() {
     private lateinit var swEnabled: Switch
     private lateinit var swSmartSchedule: Switch
     private lateinit var swNotifyOnHarvest: Switch
+    private lateinit var swExcludeFromRecents: Switch
+    private lateinit var swAutoRefreshUi: Switch
     private lateinit var tvInterval: TextView
     private lateinit var sbInterval: SeekBar
 
@@ -67,13 +71,31 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
 
         bindViews()
+        val cfg = ConfigStore.loadInApp(this)
+        loadConfig(cfg)
         setupListeners()
-        loadConfig(ConfigStore.loadInApp(this))
+        applyExcludeFromRecents(cfg.excludeFromRecents)
     }
 
     override fun onResume() {
         super.onResume()
+        try {
+            HarvestNotifier.rearmIfPending(this)
+        } catch (e: RuntimeException) {
+            Log.w(C.TAG, "Unable to restore harvest reminder", e)
+        }
+        applyExcludeFromRecents(ConfigStore.loadInApp(this).excludeFromRecents)
         updateStatusCard()
+    }
+
+    private fun applyExcludeFromRecents(exclude: Boolean) {
+        try {
+            getSystemService(ActivityManager::class.java)?.appTasks?.forEach { task ->
+                task.setExcludeFromRecents(exclude)
+            }
+        } catch (e: RuntimeException) {
+            Log.w(C.TAG, "Unable to update recent tasks", e)
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -95,6 +117,8 @@ class MainActivity : Activity() {
         swEnabled = findViewById(R.id.swEnabled)
         swSmartSchedule = findViewById(R.id.swSmartSchedule)
         swNotifyOnHarvest = findViewById(R.id.swNotifyOnHarvest)
+        swExcludeFromRecents = findViewById(R.id.swExcludeFromRecents)
+        swAutoRefreshUi = findViewById(R.id.swAutoRefreshUi)
         tvInterval = findViewById(R.id.tvInterval)
         sbInterval = findViewById(R.id.sbInterval)
         swHarvest = findViewById(R.id.swHarvest)
@@ -160,6 +184,11 @@ class MainActivity : Activity() {
             }
         }
 
+        swExcludeFromRecents.setOnCheckedChangeListener { _, checked ->
+            ConfigStore.saveExcludeFromRecents(this, checked)
+            applyExcludeFromRecents(checked)
+        }
+
         btnSave.setOnClickListener {
             val cfg = collectConfig()
             if (cfg == null) {
@@ -167,6 +196,7 @@ class MainActivity : Activity() {
                 return@setOnClickListener
             }
             ConfigStore.saveFromApp(this, cfg)
+            applyExcludeFromRecents(cfg.excludeFromRecents)
             if (!cfg.notifyOnHarvest) HarvestNotifier.handleSync(this, false, 0L, "", 0L, 0L)
             Toast.makeText(this, "已保存。请强制停止 QQ 后重新打开《QQ经典农场》", Toast.LENGTH_LONG).show()
             updateStatusCard()
@@ -176,6 +206,7 @@ class MainActivity : Activity() {
             val cfg = FarmConfig()
             ConfigStore.saveFromApp(this, cfg)
             loadConfig(cfg)
+            applyExcludeFromRecents(cfg.excludeFromRecents)
             updateStatusCard()
             Toast.makeText(this, "已恢复默认设置", Toast.LENGTH_SHORT).show()
         }
@@ -198,6 +229,8 @@ class MainActivity : Activity() {
         swEnabled.isChecked = cfg.enabled
         swSmartSchedule.isChecked = cfg.smartSchedule
         swNotifyOnHarvest.isChecked = cfg.notifyOnHarvest
+        swExcludeFromRecents.isChecked = cfg.excludeFromRecents
+        swAutoRefreshUi.isChecked = cfg.autoRefreshUi
         val interval = cfg.intervalMin.coerceIn(3, 60)
         sbInterval.progress = interval - 3
         updateIntervalLabel(interval)
@@ -238,6 +271,8 @@ class MainActivity : Activity() {
             enabled = swEnabled.isChecked,
             smartSchedule = swSmartSchedule.isChecked,
             notifyOnHarvest = swNotifyOnHarvest.isChecked,
+            excludeFromRecents = swExcludeFromRecents.isChecked,
+            autoRefreshUi = swAutoRefreshUi.isChecked,
             intervalMin = (sbInterval.progress + 3).coerceIn(3, 60),
             jitterPct = 20,
             harvest = swHarvest.isChecked,

@@ -45,6 +45,19 @@
             style="@style/RowSwitch"
             android:text="@string/notify_on_harvest" />
 
+        <Switch
+            android:id="@+id/swExcludeFromRecents"
+            style="@style/RowSwitch"
+            android:saveEnabled="false"
+            android:text="@string/exclude_from_recents" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/exclude_from_recents_hint"
+            android:textColor="#5F6B5C"
+            android:textSize="12sp" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -92,6 +105,18 @@
             style="@style/RowSwitch"
             android:checked="true"
             android:text="@string/smart_schedule" />
+
+        <Switch
+            android:id="@+id/swAutoRefreshUi"
+            style="@style/RowSwitch"
+            android:text="@string/auto_refresh_ui" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/auto_refresh_ui_hint"
+            android:textColor="#5F6B5C"
+            android:textSize="12sp" />
 
         <!-- 农场 -->
         <TextView style="@style/SectionTitle" android:text="农场" />

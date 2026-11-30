@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -13,9 +14,11 @@ import kotlin.math.abs
 /** Sends harvest targets from the hooked QQ process without scheduling anything there. */
 object HarvestNotifyBridge {
     private const val SYNC_TOLERANCE_MS = 10_000L
+    private const val RESYNC_INTERVAL_MS = 10 * 60 * 1000L
     private data class Update(val enabled: Boolean, val harvestAt: Long, val reason: String)
 
     private var lastSent: Update? = null
+    private var lastSentAtMs = 0L
     private var failureLogged = false
 
     @Synchronized
@@ -23,10 +26,11 @@ object HarvestNotifyBridge {
         if (context == null) return
         val update = if (enabled) Update(true, harvestAt, reason) else Update(false, 0L, "")
         val previous = lastSent
-        if (previous != null && previous.enabled == update.enabled && previous.reason == update.reason &&
+        val samePlan = previous != null && previous.enabled == update.enabled && previous.reason == update.reason &&
             (previous.harvestAt > 0L) == (update.harvestAt > 0L) &&
             abs(previous.harvestAt - update.harvestAt) <= SYNC_TOLERANCE_MS
-        ) return
+        val now = SystemClock.elapsedRealtime()
+        if (samePlan && now - lastSentAtMs < RESYNC_INTERVAL_MS) return
 
         try {
             val intent = Intent(HarvestNotifier.ACTION_SYNC_HARVEST)
@@ -44,8 +48,9 @@ object HarvestNotifyBridge {
                 context.sendBroadcast(intent)
             }
             lastSent = update
+            lastSentAtMs = now
             failureLogged = false
-            if (update.enabled && update.harvestAt > 0L) {
+            if (!samePlan && update.enabled && update.harvestAt > 0L) {
                 val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(update.harvestAt))
                 val detail = update.reason.ifBlank { "农牧场成熟" }
                 LogBus.add("info", "已预约收获提醒通知：$time（$detail）")

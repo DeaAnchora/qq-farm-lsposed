@@ -3,6 +3,10 @@
     <string name="app_name">QQ农牧场助手</string>
 
     <string name="smart_schedule">按作物/动物成熟时间到点自动执行（推荐）</string>
+    <string name="auto_refresh_ui">操作后自动刷新游戏画面</string>
+    <string name="auto_refresh_ui_hint">每轮操作完成后同步刷新土地、仓库与牧场显示。</string>
+    <string name="exclude_from_recents">退出后不留最近任务卡片</string>
+    <string name="exclude_from_recents_hint">减少一键清后台或误划卡片强停模块导致的通知漏发，切换立即生效。</string>
 
     <string name="harvest_notify_section">收获提醒</string>
     <string name="notify_on_harvest">收获到期提醒通知（点击直达农场）</string>

@@ -1163,6 +1163,225 @@ function plantItems(call) {
     return PBQ.subs(call.m, 2).map(p => [PBQ.num(p, 1), PBQ.ints(p, 2)]);
 }
 
+// Native adapters are installed through the same SystemJS capture path used in the game.
+function exposeVisualModule(env, name, value, key = name) {
+    defineAndRun({ system: env.sandbox.System }, 'chunks:///_virtual/' + name + '.ts', exportFn => exportFn(key, value));
+}
+function exposeFarmVisuals(env, overrides = {}) {
+    const state = env.api.__internals.state;
+    const trace = [], events = [];
+    const playerId = { toNumber: () => HOST_GID };
+    const lands = [{ id: 1, native: true }], limits = [{ operation: 1 }], bag = { items: [{ id: 7 }] };
+    const model = {
+        isOwerFarm: true, player_id: playerId, host_type: 3,
+        setOperationLimits(value) { trace.push(['limits', value]); },
+        ...overrides.model
+    };
+    exposeVisualModule(env, 'SingletonModuleComp', { farm: { FarmModel: model } }, 'smc');
+    exposeVisualModule(env, 'ItemManager', { ins: {
+        updateItemInfo(value) { trace.push(['bag', value]); }, ...overrides.items
+    }});
+    exposeVisualModule(env, 'TaskManager', { ins: {
+        requestTaskData() { trace.push(['task']); }, ...overrides.tasks
+    }});
+    state.oops.message = {
+        dispatchEvent(...args) { events.push(args); }, ...overrides.message
+    };
+    state.gamepb.plantpb.AllLandsReply = { decode(bytes) {
+        trace.push(['decodeLands', bytes]);
+        return { lands, operation_limits: limits };
+    }, ...overrides.landsReply };
+    state.gamepb.itempb.BagReply = { decode(bytes) {
+        trace.push(['decodeBag', bytes]);
+        return { item_bag: bag };
+    }, ...overrides.bagReply };
+    return { state, model, playerId, lands, limits, bag, trace, events };
+}
+function settleVisuals() { return new Promise(resolve => setImmediate(resolve)); }
+function harvestVisualScenario(config = {}) {
+    const ready = new W().msg(1, buildLand(1, true, buildPlant(6), 1)).finish();
+    const settled = emptyLands([3]);
+    const bagBytes = bagReply([[7, 2]]);
+    let seen = 0;
+    const env = scenario({ AllLands: () => ++seen === 1 ? ready : settled, Harvest: () => EMPTY, Bag: () => bagBytes }, {
+        farm: { ...FARM_OFF, harvest: true }, ...config
+    });
+    return { ...env, settled, bagBytes };
+}
+
+test('Visual sync: harvest refreshes native land objects, bag and task; preserves Long identity', async () => {
+    const env = harvestVisualScenario();
+    const ui = exposeFarmVisuals(env);
+    assert.strictEqual((await env.run()).harvested, 1);
+    await settleVisuals();
+    assert.deepStrictEqual(env.calls.map(c => c.method), ['AllLands', 'Harvest', 'AllLands', 'Bag']);
+    assert.strictEqual(findCalls(env.calls, 'Bag')[0].service, 'gamepb.itempb.ItemService');
+    assert.deepStrictEqual(Array.from(ui.trace.find(([step]) => step === 'decodeLands')[1]), Array.from(env.settled));
+    assert.deepStrictEqual(Array.from(ui.trace.find(([step]) => step === 'decodeBag')[1]), Array.from(env.bagBytes));
+    assert.strictEqual(ui.trace.find(([step]) => step === 'limits')[1], ui.limits);
+    assert.strictEqual(ui.trace.find(([step]) => step === 'bag')[1], ui.bag);
+    assert.strictEqual(ui.trace.filter(([step]) => step === 'task').length, 1);
+    assert.deepStrictEqual(ui.events.map(([name]) => name), ['LANDS_UPDATED', 'FORCE_REFRESH_PLANT_DETAIL']);
+    assert.strictEqual(ui.events[0][1].lands, ui.lands);
+    assert.strictEqual(ui.events[0][1].hostGid, ui.playerId);
+    assert.strictEqual(ui.events[0][1].host_type, 3);
+    assert.strictEqual(ui.events[1][1], null);
+    assert.strictEqual(ui.state.latestLands[0].level, 3);
+    assert.strictEqual(env.logs.filter(line => line.includes('已同步刷新游戏画面（农场土地、仓库、任务）')).length, 1);
+});
+
+test('Visual sync: care and planting mark writes; care alone does not reload the bag', async () => {
+    let watered = false;
+    const dry = () => new W().msg(1, buildLand(1, true, buildPlant(4, 1), 1)).finish();
+    const env = scenario({ AllLands: dry, WaterLand: () => { watered = true; return EMPTY; } }, {
+        farm: { ...FARM_OFF, care: true }
+    });
+    const ui = exposeFarmVisuals(env, { model: { player_id: 0 } });
+    for (const round of [1, 2]) {
+        assert.strictEqual((await env.run()).watered, 1);
+        await settleVisuals();
+        assert.strictEqual(findCalls(env.calls, 'AllLands').length, round * 2);
+    }
+    assert.strictEqual(watered, true);
+    assert.strictEqual(findCalls(env.calls, 'Bag').length, 0);
+    assert.strictEqual(ui.events[0][1].hostGid, 0);
+
+    const planting = scenario({ AllLands: () => emptyLands([1]), Bag: () => bagReply([[20101, 1]]),
+        GetBag: () => EMPTY, ShopProfiles: () => EMPTY, Plant: () => EMPTY }, {
+        farm: { ...FARM_OFF, plant: true }, plantStrategy: 'fixed', seedId: 20101
+    });
+    const plantUi = exposeFarmVisuals(planting);
+    assert.strictEqual((await planting.run()).planted, 1);
+    await settleVisuals();
+    assert.strictEqual(plantUi.events[0][0], 'LANDS_UPDATED');
+    assert.strictEqual(plantUi.trace.filter(([step]) => step === 'bag').length, 1);
+});
+
+test('Visual sync: skips friend farm land refresh, not bag or task', async () => {
+    const env = harvestVisualScenario();
+    const ui = exposeFarmVisuals(env, { model: { isOwerFarm: false } });
+    assert.strictEqual((await env.run()).harvested, 1);
+    await settleVisuals();
+    assert.strictEqual(findCalls(env.calls, 'AllLands').length, 1);
+    assert.deepStrictEqual(ui.events, []);
+    assert.deepStrictEqual(ui.trace.map(([step]) => step), ['task', 'decodeBag', 'bag']);
+});
+
+test('Visual sync: rechecks farm ownership when the native refresh reply arrives', async () => {
+    const env = harvestVisualScenario();
+    const ui = exposeFarmVisuals(env);
+    const nc = ui.state.netControl;
+    const send = nc.sendMsg;
+    let answer, reads = 0;
+    nc.sendMsg = function (payload, method, cb, service) {
+        if (method === 'AllLands' && ++reads === 2) {
+            answer = () => send.call(this, payload, method, cb, service);
+            return true;
+        }
+        return send.call(this, payload, method, cb, service);
+    };
+    assert.strictEqual((await env.run()).harvested, 1);
+    assert.strictEqual(typeof answer, 'function');
+    ui.model.isOwerFarm = false;
+    answer();
+    await settleVisuals();
+    assert.deepStrictEqual(ui.events, []);
+    assert.ok(!ui.trace.some(([step]) => step === 'decodeLands' || step === 'limits'));
+    assert.strictEqual(ui.state.latestLands[0].level, 1);
+});
+
+test('Visual sync: refreshes own ranch and dedupes grass machines; falls back or skips as appropriate', async () => {
+    for (const mode of ['poll', 'poll-fail', 'fallback', 'friend', 'unloaded']) {
+        const ids = [8101, 8101];
+        const env = scenario({
+            GetRanchDetail: () => new W().msg(1, ranchDetail(9001, 2, 1, [])).finish(),
+            GetBuildingList: () => {
+                const w = new W();
+                ids.forEach(id => w.msg(1, new W().int(1, id).int(2, 5).int(3, 1)));
+                return w.finish();
+            },
+            GetFacilityDetail: () => new W().msg(1, new W().msg(21, new W().int(8, 1).bool(7, true))).finish(),
+            AddFeed: () => EMPTY
+        }, { ranch: { ...RANCH_OFF, enabled: true, feed: true } });
+        const trace = [];
+        if (mode !== 'unloaded') exposeVisualModule(env, 'RanchDataHelper', {
+            getCurrentHostGid: () => mode === 'friend' ? 777 : 0, getEpoch: () => 42
+        });
+        if (mode !== 'fallback') exposeVisualModule(env, 'RanchPollHelper', { async pollNow() {
+            trace.push('poll');
+            if (mode === 'poll-fail') throw Error('poll');
+        }});
+        exposeVisualModule(env, 'AnimalSyncHelper', { async getRanchDetail({ hostGid, requestSeq }) {
+            trace.push(['detail', hostGid, requestSeq]);
+            return {};
+        }});
+        exposeVisualModule(env, 'GrassMachineSyncHelper', { async refreshDetail(id) { trace.push(['grass', id]); return true; } });
+        assert.strictEqual((await env.run()).ranchGrass, 20, mode);
+        assert.strictEqual(findCalls(env.calls, 'AddFeed').length, 2);
+        await settleVisuals();
+        const expected = mode.startsWith('poll') ? ['poll', ['grass', 8101]] :
+            mode === 'fallback' ? [['detail', 0, 42], ['grass', 8101]] : [];
+        assert.deepStrictEqual(trace, expected, mode);
+        assert.strictEqual(env.api.__internals.state.consecutiveErrors, 0, mode);
+        if (mode === 'poll-fail') assert.ok(env.logs.some(line => line.includes('已同步刷新游戏画面（加草机）')));
+    }
+});
+
+test('Visual sync: no extra requests after a read-only round, rejected write or when disabled', async () => {
+    for (const mode of ['read-only', 'rejected', 'disabled']) {
+        const env = mode === 'disabled' ? harvestVisualScenario({ autoRefreshUi: false }) : scenario({
+            AllLands: () => mode === 'read-only' ? emptyLands([1]) : new W().msg(1, buildLand(1, true, buildPlant(6), 1)).finish(),
+            Harvest: () => ({ code: 7, body: EMPTY })
+        }, { farm: { ...FARM_OFF, harvest: true } });
+        const ui = exposeFarmVisuals(env);
+        await env.run();
+        await settleVisuals();
+        assert.strictEqual(findCalls(env.calls, 'AllLands').length, 1);
+        assert.strictEqual(findCalls(env.calls, 'Bag').length, 0);
+        assert.deepStrictEqual(ui.trace, []);
+        assert.deepStrictEqual(ui.events, []);
+    }
+});
+
+test('Visual sync: throwing decoders and rejected native calls leave the round and breaker untouched', async () => {
+    const env = harvestVisualScenario();
+    const tried = [];
+    const ui = exposeFarmVisuals(env, {
+        landsReply: { decode() { tried.push('lands'); throw Error('decode'); } },
+        items: { async updateItemInfo() { tried.push('bag'); throw Error('item'); } },
+        tasks: { async requestTaskData() { tried.push('task'); throw Error('task'); } }
+    });
+    const summary = await env.run();
+    assert.strictEqual(summary.harvested, 1);
+    await settleVisuals();
+    assert.deepStrictEqual(tried.sort(), ['bag', 'lands', 'task']);
+    assert.deepStrictEqual(ui.events, []);
+    assert.strictEqual(ui.state.consecutiveErrors, 0);
+    assert.strictEqual(ui.state.tripped, false);
+    assert.strictEqual(summary.errors, 0);
+    assert.ok(!env.logs.some(line => line.includes('已同步刷新游戏画面（')));
+});
+
+test('Visual sync: dispatch failures are isolated; an unresolved refresh never holds the next round', async () => {
+    const env = harvestVisualScenario();
+    const attempted = [];
+    const ui = exposeFarmVisuals(env, {
+        model: { async setOperationLimits() { throw Error('limits'); } },
+        message: { dispatchEvent(name) {
+            attempted.push(name);
+            if (name === 'LANDS_UPDATED') throw Error('dispatch');
+        }},
+        tasks: { requestTaskData: () => new Promise(() => {}) }
+    });
+    assert.strictEqual((await env.run()).harvested, 1);
+    await settleVisuals();
+    assert.deepStrictEqual(attempted, ['LANDS_UPDATED', 'FORCE_REFRESH_PLANT_DETAIL']);
+    assert.strictEqual(ui.state.busy, false);
+    assert.strictEqual(ui.state.tripped, false);
+    assert.strictEqual(ui.state.consecutiveErrors, 0);
+    assert.strictEqual((await env.run()).harvested, 0, 'a second round can start immediately');
+});
+
 test('Plant: 24 plots are encoded as distinct items, each with one packed land ID', async () => {
     const ids = Array.from({ length: 24 }, (_, i) => 121 + i);
     const env = scenario({
