@@ -46,7 +46,6 @@ internal class PorcelainPalette(val dark: Boolean, val density: Float) {
     val lilacGlow = tone(0xC8CAB2EC, 0xC85F3B78)
     val cardFill = intArrayOf(tone(0x74FFFFFF, 0x76473644), tone(0x3EFFFDFC, 0x462F232D), tone(0x58FFF4F8, 0x64432F3D))
     val overlayFill = intArrayOf(tone(0xC6FFFFFF, 0xD03B2C37), tone(0xA8FFF9FB, 0xBC271D25))
-    val workspaceFill = intArrayOf(tone(0x3DFFFFFF, 0x3D493645), tone(0x2EFFF9FA, 0x2E302431))
     val glassShadow = tone(0x4475425C, 0x88140B13)
     val caustic = tone(0x38FFE9C4, 0x1CFFE5BA)
     val divider = tone(0x99E6D6DD, 0x80574550)
@@ -172,8 +171,6 @@ private open class LiquidGlassDrawable(
     private val colors: IntArray,
     private val radiusDp: Float,
     private val rimTint: Int? = null,
-    private val raised: Boolean = false,
-    private val veil: Boolean = false,
     private val mutedSheen: Boolean = false
 ) : PaintedDrawable() {
     private val shape = RectF()
@@ -198,7 +195,7 @@ private open class LiquidGlassDrawable(
         val y = shape.top
         radius = minOf(px(radiusDp), w / 2f, h / 2f)
         outer.set(shape)
-        outer.inset(px(if (veil) 0.5f else 0.625f), px(if (veil) 0.5f else 0.625f))
+        outer.inset(px(0.625f), px(0.625f))
         inner.set(shape)
         inner.inset(px(1.1f), px(1.1f))
         glassPath.rewind()
@@ -210,11 +207,9 @@ private open class LiquidGlassDrawable(
             x, y, x, y + height, colors, stops, Shader.TileMode.CLAMP
         )
         body = diagonal(colors, if (colors.size == 3) floatArrayOf(0f, 0.52f, 1f) else null)
-        rim = diagonal(if (veil) intArrayOf(tone(0xB8FFFFFF, 0x60FFF6FC), tone(0x40D9ACC2, 0x32E9BBD5),
-            tone(0x91FFF7EC, 0x60FFEED8)) else intArrayOf(tone(0xFAFFFFFF, 0x9EFFF6FC),
+        rim = diagonal(intArrayOf(tone(0xFAFFFFFF, 0x9EFFF6FC),
             tone(0x88FFE6C0, 0x7EFFDBB1), rimTint ?: tone(0x66C99AB0, 0x66C99AB0),
-            tone(0xEBFFF8F0, 0x78FFEED8)), if (veil) null else floatArrayOf(0f, 0.29f, 0.58f, 1f))
-        if (veil) return@with
+            tone(0xEBFFF8F0, 0x78FFEED8)), floatArrayOf(0f, 0.29f, 0.58f, 1f))
         dome.rewind()
         dome.moveTo(x, y)
         dome.lineTo(shape.right, y)
@@ -232,37 +227,19 @@ private open class LiquidGlassDrawable(
             tone(if (mutedSheen) 0x40FFFFFF else 0x8CFFFFFF, 0x28FFF5FC)), floatArrayOf(0f, 0.36f, 0.80f, 1f))
     }
 
-    private fun drawDepth(canvas: Canvas) {
-        // A few very low-alpha concentric passes, restricted to the exterior so glass stays clear.
-        val saved = canvas.save()
-        canvas.clipOutPath(glassPath)
-        canvas.translate(0f, palette.px(1.1f))
-        paint.style = Paint.Style.STROKE
-        for (step in 4 downTo 1) {
-            paint.strokeWidth = palette.px(step * 2f)
-            fill(withAlpha(palette.glassShadow, Color.alpha(palette.glassShadow) / (step + 5)))
-            canvas.drawRoundRect(shape, radius, radius, paint)
-        }
-        paint.style = Paint.Style.FILL
-        canvas.restoreToCount(saved)
-    }
-
     override fun draw(canvas: Canvas) {
         val fill = body ?: return
-        if (raised) drawDepth(canvas)
         shader(fill)
         canvas.drawRoundRect(shape, radius, radius, paint)
-        if (!veil) {
-            val saved = canvas.save()
-            canvas.clipPath(glassPath)
-            sheen?.let { shader(it); canvas.drawPath(dome, paint) }
-            bounce?.let { shader(it); canvas.drawRect(shape, paint) }
-            canvas.restoreToCount(saved)
-        }
+        val saved = canvas.save()
+        canvas.clipPath(glassPath)
+        sheen?.let { shader(it); canvas.drawPath(dome, paint) }
+        bounce?.let { shader(it); canvas.drawRect(shape, paint) }
+        canvas.restoreToCount(saved)
         paint.style = Paint.Style.STROKE
         rim?.let {
             val r = (radius - palette.px(0.625f)).coerceAtLeast(0f)
-            paint.strokeWidth = palette.px(if (veil) 1f else 1.25f)
+            paint.strokeWidth = palette.px(1.25f)
             shader(it)
             canvas.drawRoundRect(outer, r, r, paint)
         }
@@ -279,10 +256,7 @@ private open class LiquidGlassDrawable(
 }
 
 internal fun GlassCardDrawable(palette: PorcelainPalette, radiusDp: Int, isOverlay: Boolean = false): Drawable =
-    LiquidGlassDrawable(palette, if (isOverlay) palette.overlayFill else palette.cardFill, radiusDp.toFloat(), raised = true)
-
-internal fun GlassWorkspaceDrawable(palette: PorcelainPalette, radiusDp: Int): Drawable =
-    LiquidGlassDrawable(palette, palette.workspaceFill, radiusDp.toFloat(), veil = true)
+    LiquidGlassDrawable(palette, if (isOverlay) palette.overlayFill else palette.cardFill, radiusDp.toFloat())
 
 internal fun View.clipGlassViewport(palette: PorcelainPalette, radiusDp: Int) {
     outlineProvider = object : ViewOutlineProvider() {
@@ -448,14 +422,17 @@ internal class RoseSeekBarThumbDrawable(private val palette: PorcelainPalette) :
     }
 }
 
-/** The rail straddles the physical right edge; only this 24dp view accepts scrub gestures. */
-internal class ChampagneGlowScrollbarView(context: Context, private val palette: PorcelainPalette) : View(context) {
+/** A right-edge scroll rail, inset from system bars when used in the full-bleed settings viewport. */
+internal class ChampagneGlowScrollbarView(
+    context: Context, private val palette: PorcelainPalette, private val fullBleed: Boolean = false
+) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val maskMode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-    // The full touch strip is inside the frame; its optical halo can paint into the gutter.
-    private val edgeX = palette.dp(24).toFloat()
-    private val thumbX = edgeX - palette.px(5f)
+    private val stripWidth = palette.dp(if (fullBleed) 26 else 24)
     private val railHalfWidth = palette.px(8f)
+    // The game panel has a gutter outside its edge. On screen, keep the whole aura inside.
+    private val edgeX = stripWidth - if (fullBleed) railHalfWidth else 0f
+    private val thumbX = edgeX - palette.px(5f)
     private val aura = LinearGradient(edgeX - railHalfWidth, 0f, edgeX + railHalfWidth, 0f,
         if (palette.dark) intArrayOf(0x00DA9E9B, 0x40DA9E9B, 0x76ECC8A1, 0xB2FFF4E7.toInt(), 0x6BE6A7C5, 0x00E6A7C5)
         else intArrayOf(0x00F0C4B9, 0x4DF0C4B9, 0xA6FFE8C6.toInt(), 0xCCFFF9E9.toInt(), 0x8CEFC4D2.toInt(), 0x00EFC4D2),
@@ -481,6 +458,10 @@ internal class ChampagneGlowScrollbarView(context: Context, private val palette:
         close()
     }
     private var cornerFade: Shader? = null
+    private var topInset = 0
+    private var bottomInset = 0
+    private var railStart = 0f
+    private var railEnd = 0f
     private var scroller: ScrollView? = null
     private var child: View? = null
     private var listening = false
@@ -521,8 +502,20 @@ internal class ChampagneGlowScrollbarView(context: Context, private val palette:
         if (isAttachedToWindow) startListening()
     }
 
-    fun overlayLayoutParams() = FrameLayout.LayoutParams(palette.dp(24),
+    fun overlayLayoutParams() = FrameLayout.LayoutParams(stripWidth,
         FrameLayout.LayoutParams.MATCH_PARENT, Gravity.TOP or Gravity.RIGHT)
+
+    fun setRailInsets(top: Int, bottom: Int, right: Int) {
+        val params = layoutParams as FrameLayout.LayoutParams
+        if (params.rightMargin != right) {
+            params.rightMargin = right
+            layoutParams = params
+        }
+        if (topInset == top && bottomInset == bottom) return
+        topInset = top
+        bottomInset = bottom
+        updateRailBounds()
+    }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -567,11 +560,16 @@ internal class ChampagneGlowScrollbarView(context: Context, private val palette:
         glowTarget = REST_GLOW
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        val fade = minOf(palette.px(24f), h / 2f)
-        cornerFade = if (h > 0) LinearGradient(0f, 0f, 0f, h.toFloat(),
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = updateRailBounds()
+
+    private fun updateRailBounds() {
+        railStart = topInset.coerceAtMost(height).toFloat()
+        railEnd = maxOf(railStart, (height - bottomInset).toFloat())
+        val length = railEnd - railStart
+        val fade = minOf(palette.px(24f), length / 2f)
+        cornerFade = if (length > 0f) LinearGradient(0f, railStart, 0f, railEnd,
             intArrayOf(Color.TRANSPARENT, Color.BLACK, Color.BLACK, Color.TRANSPARENT),
-            floatArrayOf(0f, fade / h, 1f - fade / h, 1f), Shader.TileMode.CLAMP) else null
+            floatArrayOf(0f, fade / length, 1f - fade / length, 1f), Shader.TileMode.CLAMP) else null
         updateThumb()
     }
 
@@ -581,8 +579,10 @@ internal class ChampagneGlowScrollbarView(context: Context, private val palette:
         val margins = child?.layoutParams as? ViewGroup.MarginLayoutParams
         val content = (child?.height ?: 0) + (margins?.topMargin ?: 0) + (margins?.bottomMargin ?: 0)
         range = if (viewport > 0) (content - viewport).coerceAtLeast(0) else 0
-        railTop = minOf(palette.px(22f), height * 0.15f)
-        val length = height - 2f * railTop
+        val usableHeight = railEnd - railStart
+        val endGap = minOf(palette.px(22f), usableHeight * 0.15f)
+        railTop = railStart + endGap
+        val length = usableHeight - 2f * endGap
         val maxThumb = length * 0.45f
         thumbHeight = if (range > 0) (length * viewport / content)
             .coerceIn(minOf(palette.px(52f), maxThumb), maxThumb) else 0f
@@ -610,21 +610,20 @@ internal class ChampagneGlowScrollbarView(context: Context, private val palette:
         val fade = cornerFade ?: return
         val left = edgeX - railHalfWidth
         val right = edgeX + railHalfWidth
-        val bottom = height.toFloat()
-        val rail = canvas.saveLayer(left, 0f, right, bottom, null)
+        val rail = canvas.saveLayer(left, railStart, right, railEnd, null)
         paint.color = Color.WHITE
         paint.shader = aura
-        canvas.drawRect(left, 0f, right, bottom, paint)
+        canvas.drawRect(left, railStart, right, railEnd, paint)
         paint.shader = cutHalo
-        canvas.drawRect(edgeX - palette.px(4f), 0f, edgeX + palette.px(4f), bottom, paint)
+        canvas.drawRect(edgeX - palette.px(4f), railStart, edgeX + palette.px(4f), railEnd, paint)
         paint.shader = null
         paint.color = cutColor
         val halfCut = palette.px(0.75f)
-        canvas.drawRect(edgeX - halfCut, 0f, edgeX + halfCut, bottom, paint)
+        canvas.drawRect(edgeX - halfCut, railStart, edgeX + halfCut, railEnd, paint)
         paint.color = Color.WHITE
         paint.shader = fade
         paint.xfermode = maskMode
-        canvas.drawRect(left, 0f, right, bottom, paint)
+        canvas.drawRect(left, railStart, right, railEnd, paint)
         paint.xfermode = null
         canvas.restoreToCount(rail)
         if (thumbHeight <= 0f) return
@@ -634,7 +633,8 @@ internal class ChampagneGlowScrollbarView(context: Context, private val palette:
         val halfBody = thumbHeight / 2f
         val haloLayer = canvas.save()
         canvas.translate(thumbX, thumbTop + halfBody)
-        canvas.scale(halfHalo, halfBody + palette.px(22f))
+        val haloExtension = if (fullBleed) railTop - railStart else palette.px(22f)
+        canvas.scale(halfHalo, halfBody + haloExtension)
         paint.alpha = (glow * 255).roundToInt()
         if (!palette.dark) {
             paint.shader = edgeWhisper
@@ -658,7 +658,9 @@ internal class ChampagneGlowScrollbarView(context: Context, private val palette:
         val scroll = scroller ?: return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (range <= 0 || travel <= 0f) return false
+                if (range <= 0 || travel <= 0f || event.y < railStart || event.y > railEnd) return false
+                // Do not intercept touches on cards underneath the optical halo.
+                if (fullBleed && event.x < stripWidth - palette.px(16f)) return false
                 activePointer = event.getPointerId(0)
                 parent.requestDisallowInterceptTouchEvent(true)
                 scroll.fling(0)

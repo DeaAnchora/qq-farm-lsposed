@@ -5,6 +5,7 @@
         <item name="android:colorPrimaryDark">#7E3253</item>
         <item name="android:colorAccent">#EFAAC6</item>
         <item name="android:windowBackground">#1A1319</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>

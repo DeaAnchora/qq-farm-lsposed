@@ -4,11 +4,13 @@ import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -174,10 +176,21 @@ class MainActivity : Activity() {
         }
     }
 
-    @Suppress("DEPRECATION") // Legacy system bars and inset access on API 26–29.
+    @Suppress("DEPRECATION") // Explicit system bar colours and legacy edge-to-edge APIs.
     private fun styleSettings() {
         val root = findViewById<FrameLayout>(R.id.settingsRoot)
         root.background = AmbientBackdropDrawable(palette)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+            WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.navigationBarDividerColor = Color.TRANSPARENT
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             root.isForceDarkAllowed = false
             window.isStatusBarContrastEnforced = false
@@ -193,13 +206,31 @@ class MainActivity : Activity() {
                 View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
                 (if (palette.dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
         }
-        root.setOnApplyWindowInsetsListener { view, insets ->
+
+        val scroll = findViewById<ScrollView>(R.id.settingsScroll)
+        val content = findViewById<View>(R.id.settingsContent)
+        val glow = ChampagneGlowScrollbarView(this, palette, fullBleed = true)
+        root.addView(glow, glow.overlayLayoutParams())
+        glow.attachTo(scroll)
+
+        // Keep the backdrop and scroll viewport full bleed; only inset the scrollable content.
+        val baseLeft = content.paddingLeft
+        val baseTop = content.paddingTop
+        val baseRight = content.paddingRight
+        val baseBottom = content.paddingBottom
+        fun applySafePadding(left: Int, top: Int, right: Int, bottom: Int) {
+            content.setPadding(baseLeft + left, baseTop + top, baseRight + right, baseBottom + bottom)
+            glow.setRailInsets(top, bottom, right)
+        }
+        root.setOnApplyWindowInsetsListener { _, insets ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-                view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                applySafePadding(sys.left, sys.top, sys.right, maxOf(sys.bottom, ime.bottom))
             } else {
+                // Legacy adjustResize reports keyboard occlusion in the system-window bottom inset.
                 val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) insets.displayCutout else null
-                view.setPadding(
+                applySafePadding(
                     maxOf(insets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0),
                     maxOf(insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0),
                     maxOf(insets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0),
@@ -210,21 +241,12 @@ class MainActivity : Activity() {
         }
         root.requestApplyInsets()
 
-        val workspace = findViewById<FrameLayout>(R.id.workspaceFrame)
-        val scroll = findViewById<ScrollView>(R.id.settingsScroll)
-        workspace.background = GlassWorkspaceDrawable(palette, 20)
-        scroll.clipGlassViewport(palette, 20)
-        val glow = ChampagneGlowScrollbarView(this, palette)
-        workspace.addView(glow, glow.overlayLayoutParams())
-        glow.attachTo(scroll)
-
         fun decorate(view: View) {
             when (view.tag) {
                 "heroCard", "glassCard" -> {
                     val padding = intArrayOf(view.paddingStart, view.paddingTop, view.paddingEnd, view.paddingBottom)
                     val hero = view.tag == "heroCard"
                     view.background = GlassCardDrawable(palette, if (hero) 22 else 18)
-                    view.liftGlass(palette, if (hero) 6 else 4)
                     view.setPaddingRelative(padding[0], padding[1], padding[2], padding[3])
                 }
                 "primary" -> (view as TextView).setTextColor(palette.textPrimary)
