@@ -8,6 +8,14 @@ import android.os.Build
 import android.util.Log
 
 class HarvestAlarmReceiver : BroadcastReceiver() {
+    companion object {
+        private const val GAME_SYNC_PREFS = "game_activation"
+        private const val SEEN_GAME_SYNC = "seen_game_sync"
+
+        internal fun hasGameSync(context: Context): Boolean =
+            context.getSharedPreferences(GAME_SYNC_PREFS, Context.MODE_PRIVATE).getBoolean(SEEN_GAME_SYNC, false)
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         try {
             when (intent.action) {
@@ -26,6 +34,11 @@ class HarvestAlarmReceiver : BroadcastReceiver() {
                         intent.getLongExtra(HarvestNotifier.EXTRA_FARM_NEXT_AT, 0L),
                         intent.getLongExtra(HarvestNotifier.EXTRA_RANCH_NEXT_AT, 0L)
                     )
+                    // Only this inbound path marks activation; local changes to reminders never do.
+                    if (!hasGameSync(context)) {
+                        context.getSharedPreferences(GAME_SYNC_PREFS, Context.MODE_PRIVATE).edit()
+                            .putBoolean(SEEN_GAME_SYNC, true).apply()
+                    }
                 }
                 HarvestNotifier.ACTION_FIRE_HARVEST -> {
                     if (!HarvestNotifier.isOwnAlarm(context, intent.getStringExtra(HarvestNotifier.EXTRA_ALARM_TOKEN))) return

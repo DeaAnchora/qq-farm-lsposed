@@ -69,6 +69,8 @@ object BridgeState {
     @Volatile var moduleCount: Int = 0
     @Volatile var running: Boolean = false
     @Volatile var busy: Boolean = false
+    @Volatile var tripped: Boolean = false
+    @Volatile var gameConnected: Boolean = false
     @Volatile var nextRunAt: Long = 0L
     @Volatile var nextRunReason: String = ""
     @Volatile var nextHarvestAt: Long = 0L

@@ -255,6 +255,8 @@ object ScriptBridge {
     private fun resetSchedule() {
         BridgeState.running = false
         BridgeState.busy = false
+        BridgeState.tripped = false
+        BridgeState.gameConnected = false
         BridgeState.nextRunAt = 0L
         BridgeState.nextRunReason = ""
         BridgeState.nextHarvestAt = 0L
@@ -330,6 +332,10 @@ object ScriptBridge {
                 val lvl = o.optString("level", "info")
                 val msg = o.optString("msg", "")
                 if (msg.isNotEmpty()) {
+                    // Status packets omit the breaker flag; mirror its existing transition log.
+                    if (mainRuntime != null && lvl == "warn" && msg.endsWith("已自动暂停巡检（熔断保护）")) {
+                        BridgeState.tripped = true
+                    }
                     LogBus.add(lvl, msg)
                     if (lvl == "error") {
                         BridgeState.notifyChanged()
@@ -342,6 +348,8 @@ object ScriptBridge {
                 BridgeState.jsReady = true
                 BridgeState.running = o.optBoolean("running", false)
                 BridgeState.busy = o.optBoolean("busy", false)
+                if (o.optInt("consecutiveErrors", -1) == 0) BridgeState.tripped = false
+                if (o.optBoolean("harvestScheduleKnown")) BridgeState.gameConnected = true
                 syncSchedule(o)
                 val sm = o.optString("summary", "")
                 if (sm.isNotEmpty()) BridgeState.lastSummary = sm
@@ -369,6 +377,8 @@ object ScriptBridge {
                     (mc.optBoolean("animal", false) || mc.optBoolean("homestead", false) || mc.optBoolean("index", false))
                 BridgeState.running = d.optBoolean("running", BridgeState.running)
                 BridgeState.busy = d.optBoolean("busy", BridgeState.busy)
+                BridgeState.tripped = d.optBoolean("tripped", BridgeState.tripped)
+                if (d.has("netReady")) BridgeState.gameConnected = d.optBoolean("netReady")
                 syncSchedule(d)
                 val sm = d.optString("lastSummary", "")
                 if (sm.isNotEmpty()) BridgeState.lastSummary = sm

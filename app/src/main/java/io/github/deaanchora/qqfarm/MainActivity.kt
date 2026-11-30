@@ -4,6 +4,13 @@ import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -24,6 +31,7 @@ import java.util.Date
  */
 class MainActivity : Activity() {
 
+    private lateinit var palette: PorcelainPalette
     private lateinit var statusText: TextView
     private lateinit var swEnabled: Switch
     private lateinit var swSmartSchedule: Switch
@@ -70,7 +78,9 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        palette = porcelainPalette(this)
         bindViews()
+        styleSettings()
         val cfg = ConfigStore.loadInApp(this)
         loadConfig(cfg)
         setupListeners()
@@ -144,11 +154,149 @@ class MainActivity : Activity() {
         btnReset = findViewById(R.id.btnReset)
         tvFooter = findViewById(R.id.tvFooter)
 
-        val adapter = ArrayAdapter.createFromResource(
-            this, R.array.plant_strategy_entries, android.R.layout.simple_spinner_item
-        )
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        spStrategy.adapter = adapter
+        val entries = resources.getStringArray(R.array.plant_strategy_entries)
+        spStrategy.adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, entries) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                strategyLabel(position, convertView, false)
+
+            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
+                strategyLabel(position, convertView, true)
+
+            private fun strategyLabel(position: Int, recycled: View?, dropdown: Boolean): TextView =
+                (recycled as? TextView ?: TextView(this@MainActivity)).apply {
+                    text = getItem(position)
+                    textSize = 14f
+                    minHeight = palette.dp(44)
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setPaddingRelative(palette.dp(if (dropdown) 12 else 0), palette.dp(8), palette.dp(6), palette.dp(8))
+                    setTextColor(palette.textPrimary)
+                }
+        }
+    }
+
+    @Suppress("DEPRECATION") // Legacy system bars and inset access on API 26–29.
+    private fun styleSettings() {
+        val root = findViewById<View>(R.id.settingsRoot)
+        root.background = AmbientBackdropDrawable(palette)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            root.isForceDarkAllowed = false
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (palette.dark) 0 else mask, mask)
+        } else {
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                (if (palette.dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
+        }
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            } else {
+                val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) insets.displayCutout else null
+                view.setPadding(
+                    maxOf(insets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0),
+                    maxOf(insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0),
+                    maxOf(insets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0),
+                    maxOf(insets.systemWindowInsetBottom, cutout?.safeInsetBottom ?: 0)
+                )
+            }
+            insets
+        }
+        root.requestApplyInsets()
+
+        fun decorate(view: View) {
+            when (view.tag) {
+                "heroCard", "glassCard" -> {
+                    val padding = intArrayOf(view.paddingStart, view.paddingTop, view.paddingEnd, view.paddingBottom)
+                    view.background = GlassCardDrawable(palette, if (view.tag == "heroCard") 22 else 18)
+                    view.setPaddingRelative(padding[0], padding[1], padding[2], padding[3])
+                }
+                "primary" -> (view as TextView).setTextColor(palette.textPrimary)
+                "secondary" -> (view as TextView).setTextColor(palette.textSecondary)
+                "tertiary" -> (view as TextView).setTextColor(palette.textTertiary)
+                "divider" -> view.setBackgroundColor(palette.divider)
+            }
+            when (view) {
+                is Switch -> {
+                    view.setTextColor(palette.textPrimary)
+                    view.thumbTintList = null
+                    view.trackTintList = null
+                    view.thumbDrawable = RoseSwitchThumbDrawable(palette)
+                    view.trackDrawable = RoseSwitchTrackDrawable(palette)
+                    view.switchMinWidth = palette.dp(44)
+                    view.switchPadding = palette.dp(10)
+                    view.splitTrack = false
+                }
+                is EditText -> {
+                    view.backgroundTintList = null
+                    view.background = InputBoxDrawable(palette, 11)
+                    view.setPaddingRelative(palette.dp(12), palette.dp(8), palette.dp(12), palette.dp(8))
+                    view.setTextColor(palette.textPrimary)
+                    view.setHintTextColor(palette.textTertiary)
+                }
+                is Button -> {
+                    val primary = view.id == R.id.btnOpenFarm || view.id == R.id.btnSave
+                    view.backgroundTintList = null
+                    view.background = if (primary) PrimaryButtonDrawable(palette, 14) else GlassButtonDrawable(palette, 14)
+                    view.stateListAnimator = null
+                    view.letterSpacing = 0f
+                    view.setPadding(palette.dp(6), 0, palette.dp(6), 0)
+                    view.setTextColor(if (primary) palette.onPrimary else palette.accentInk)
+                }
+            }
+            if (view is ViewGroup) for (i in 0 until view.childCount) decorate(view.getChildAt(i))
+        }
+        decorate(root)
+
+        findViewById<TextView>(R.id.versionBadge).apply {
+            text = "v${BuildConfig.VERSION_NAME}"
+            background = PillDrawable(palette.accentSoft, palette.roseBorder)
+            setTextColor(palette.accentInk)
+            setPaddingRelative(palette.dp(10), palette.dp(4), palette.dp(10), palette.dp(4))
+        }
+        statusText.setPaddingRelative(palette.dp(12), palette.dp(5), palette.dp(12), palette.dp(5))
+        sbInterval.apply {
+            progressTintList = null
+            progressBackgroundTintList = null
+            thumbTintList = null
+            progressDrawable = RoseSeekBarDrawable(palette)
+            thumb = RoseSeekBarThumbDrawable(palette)
+            thumbOffset = palette.dp(10)
+            splitTrack = false
+            setPaddingRelative(palette.dp(10), 0, palette.dp(10), 0)
+        }
+        spStrategy.apply {
+            backgroundTintList = null
+            val field = InputBoxDrawable(palette, 11)
+            background = object : android.graphics.drawable.LayerDrawable(arrayOf<Drawable>(field)) {
+                private val arrow = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = palette.accentInk
+                    strokeWidth = palette.px(1.5f)
+                    strokeCap = android.graphics.Paint.Cap.ROUND
+                }
+                override fun draw(canvas: android.graphics.Canvas) {
+                    super.draw(canvas)
+                    val x = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) bounds.left + palette.px(14f)
+                        else bounds.right - palette.px(14f)
+                    val y = bounds.exactCenterY()
+                    val size = palette.px(4f)
+                    canvas.drawLine(x - size, y - size / 2, x, y + size / 2, arrow)
+                    canvas.drawLine(x, y + size / 2, x + size, y - size / 2, arrow)
+                }
+            }
+            setPaddingRelative(palette.dp(12), 0, palette.dp(26), 0)
+            setPopupBackgroundDrawable(GradientDrawable().apply {
+                setColor(if (palette.dark) Color.rgb(56, 44, 53) else palette.onPrimary)
+                cornerRadius = palette.px(11f)
+                setStroke(1, palette.cardEdge)
+            })
+        }
     }
 
     private fun setupListeners() {
@@ -308,7 +456,14 @@ class MainActivity : Activity() {
             DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(at)) +
                 if (snap.reason.isBlank()) "" else "（${snap.reason}）"
         } else "未预约"
-        statusText.text = buildString {
+        val activated = HarvestAlarmReceiver.hasGameSync(this) || snap.harvestAt > 0L || snap.lastNotifiedAt > 0L
+        statusText.text = if (activated) "已激活 · 曾收到游戏上报" else "待激活 · 尚未收到游戏上报"
+        statusText.setTextColor(if (activated) palette.mintInk else palette.warn)
+        statusText.background = PillDrawable(
+            if (activated) palette.mintSoft else palette.warnSoft,
+            withAlpha(if (activated) palette.mint else palette.warn, 110)
+        )
+        findViewById<TextView>(R.id.statusDetails).text = buildString {
             append("① 在 LSPosed 中启用本模块，并把作用域勾选为「QQ」；\n")
             append("② 保存配置后强停 QQ 再重新打开；\n")
             append("③ 进入《QQ经典农场》后左上角出现悬浮球即代表生效。\n")

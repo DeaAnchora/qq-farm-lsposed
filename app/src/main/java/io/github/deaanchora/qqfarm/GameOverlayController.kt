@@ -1,15 +1,28 @@
 package io.github.deaanchora.qqfarm
 
 import android.app.Activity
+import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.TypedValue
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.FrameLayout
@@ -32,14 +45,42 @@ class GameOverlayController(private val activity: Activity) {
 
     private val main = Handler(Looper.getMainLooper())
 
-    private val root = FrameLayout(activity)
-    private val ball = BallView(activity)
-    private val panel = LinearLayout(activity)
+    private var palette = porcelainPalette(activity)
+    private val safeInsets = Rect()
+    private val root = object : FrameLayout(activity) {
+        override fun onConfigurationChanged(newConfig: Configuration) {
+            super.onConfigurationChanged(newConfig)
+            post {
+                val next = porcelainPalette(activity)
+                if (attached && (palette.dark != next.dark || palette.density != next.density)) {
+                    palette = next
+                    ball.restyle(next)
+                    val lp = ball.layoutParams as FrameLayout.LayoutParams
+                    lp.width = dp(52)
+                    lp.height = dp(52)
+                    ball.layoutParams = lp
+                    buildPanel()
+                    fitOverlay()
+                    refresh()
+                }
+            }
+        }
+    }
+    private val ball = BallView(activity, palette)
+    private val panel = FrameLayout(activity)
+    private lateinit var panelBody: LinearLayout
+    private lateinit var quickRows: LinearLayout
+    private lateinit var quickScroll: CappedScrollView
+    private lateinit var panelScroll: CappedScrollView
+    private lateinit var statusPill: TextView
+    private var statusTone: String? = null
+    private var stopButtonStyled = false
+    private var shownLogs: List<LogEntry>? = null
 
     private lateinit var stateText: TextView
     private lateinit var diagText: TextView
     private lateinit var logText: TextView
-    private lateinit var logScroll: ScrollView
+    private lateinit var logScroll: CappedScrollView
     private lateinit var runButton: Button
     private lateinit var toggleButton: Button
 
@@ -55,7 +96,6 @@ class GameOverlayController(private val activity: Activity) {
 
     private var panelVisible = false
     private var attached = false
-    private var cfg: FarmConfig = FarmConfig()
 
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.CHINA)
     private val countdownTick = object : Runnable {
@@ -79,7 +119,6 @@ class GameOverlayController(private val activity: Activity) {
             return
         }
         val decor = (activity.window?.decorView as? ViewGroup) ?: container ?: return
-        cfg = GameHooks.currentConfig()
 
         root.layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -87,6 +126,7 @@ class GameOverlayController(private val activity: Activity) {
         )
         root.isClickable = false
         root.isFocusable = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) root.isForceDarkAllowed = false
         // 抬高层级：游戏是 SurfaceView/GLSurfaceView 时也不会盖住控制球
         root.elevation = dp(32).toFloat()
 
@@ -95,9 +135,29 @@ class GameOverlayController(private val activity: Activity) {
 
         root.addView(ball)
         root.addView(panel)
+        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) fitOverlay()
+        }
+        panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (panelVisible) positionPanelBesideBall()
+        }
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                safeInsets.set(safe.left, safe.top, safe.right, safe.bottom)
+            } else {
+                // Respect the host's legacy fullscreen flags; only cutouts are always unsafe.
+                val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) insets.displayCutout else null
+                safeInsets.set(cutout?.safeInsetLeft ?: 0, cutout?.safeInsetTop ?: 0,
+                    cutout?.safeInsetRight ?: 0, cutout?.safeInsetBottom ?: 0)
+            }
+            fitOverlay()
+            insets
+        }
         panel.visibility = View.GONE
 
         decor.addView(root)
+        root.requestApplyInsets()
         root.bringToFront()
         attached = true
         LogBus.add("info", "悬浮控制球已挂载到 ${activity.javaClass.simpleName}")
@@ -122,27 +182,71 @@ class GameOverlayController(private val activity: Activity) {
 
     fun isAttached(): Boolean = attached && root.parent != null
 
-    private fun dp(v: Int): Int = TypedValue.applyDimension(
-        TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), activity.resources.displayMetrics
-    ).toInt()
+    private val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+    private val match = ViewGroup.LayoutParams.MATCH_PARENT
 
-    private fun roundBg(color: Int, radiusDp: Int, strokeColor: Int = 0, strokeDp: Int = 0): GradientDrawable {
-        val d = GradientDrawable()
-        d.shape = GradientDrawable.RECTANGLE
-        d.cornerRadius = dp(radiusDp).toFloat()
-        d.setColor(color)
-        if (strokeColor != 0) d.setStroke(dp(strokeDp.coerceAtLeast(1)), strokeColor)
-        return d
+    private fun dp(v: Int) = palette.dp(v)
+    private fun vertical() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+    private fun horizontal() = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    private fun label(value: String = "", size: Float = 12f, ink: Int = palette.textSecondary, bold: Boolean = false) =
+        TextView(activity).apply {
+            text = value
+            textSize = size
+            setTextColor(ink)
+            if (bold) setTypeface(null, Typeface.BOLD)
+        }
+
+    private fun View.pad(x: Int, y: Int) = setPadding(dp(x), dp(y), dp(x), dp(y))
+
+    private fun LinearLayout.append(view: View, height: Int = wrap, gap: Int = 0) =
+        addView(view, LinearLayout.LayoutParams(match, height).apply { topMargin = dp(gap) })
+
+    private fun action(value: String, primary: Boolean = false) = Button(activity).apply {
+        text = value
+        textSize = 12f
+        isAllCaps = false
+        letterSpacing = 0f
+        setTypeface(null, Typeface.BOLD)
+        minimumWidth = 0
+        minimumHeight = 0
+        minWidth = 0
+        minHeight = 0
+        stateListAnimator = null
+        backgroundTintList = null
+        background = if (primary) PrimaryButtonDrawable(palette, 11) else GlassButtonDrawable(palette, 11)
+        setTextColor(if (primary) palette.onPrimary else palette.accentInk)
+        pad(5, 0)
+    }
+
+    private class CappedScrollView(activity: Activity) : ScrollView(activity) {
+        var maxHeight = Int.MAX_VALUE
+            set(value) {
+                if (field == value) return
+                field = value
+                requestLayout()
+            }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val size = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) maxHeight
+                else minOf(maxHeight, MeasureSpec.getSize(heightMeasureSpec))
+            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(size, MeasureSpec.AT_MOST))
+        }
     }
 
     private fun buildBall() {
-        val size = dp(56)
+        val size = dp(52)
         ball.layoutParams = FrameLayout.LayoutParams(size, size).apply {
-            gravity = Gravity.TOP or Gravity.START
+            gravity = Gravity.TOP or Gravity.LEFT
             leftMargin = dp(12)
             topMargin = dp(140)
         }
 
+        ball.elevation = dp(10).toFloat()
+        ball.setOnClickListener { togglePanel() }
         ball.setOnTouchListener(object : View.OnTouchListener {
             private var downRawX = 0f
             private var downRawY = 0f
@@ -167,8 +271,8 @@ class GameOverlayController(private val activity: Activity) {
                         val dy = (event.rawY - downRawY).toInt()
                         if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true
                         if (moved) {
-                            lp.leftMargin = (startLeft + dx).coerceIn(0, maxOf(0, root.width - v.width))
-                            lp.topMargin = (startTop + dy).coerceIn(0, maxOf(0, root.height - v.height))
+                            lp.leftMargin = (startLeft + dx).coerceIn(ballMinX(), ballMaxX(lp.width))
+                            lp.topMargin = (startTop + dy).coerceIn(ballMinY(), ballMaxY(lp.height))
                             v.layoutParams = lp
                             if (panelVisible) positionPanelBesideBall()
                         }
@@ -176,7 +280,7 @@ class GameOverlayController(private val activity: Activity) {
                     }
 
                     MotionEvent.ACTION_UP -> {
-                        if (!moved) togglePanel()
+                        if (!moved) v.performClick()
                         return true
                     }
                 }
@@ -186,58 +290,65 @@ class GameOverlayController(private val activity: Activity) {
     }
 
     private fun buildPanel() {
-        panel.orientation = LinearLayout.VERTICAL
-        panel.background = roundBg(0xF2FFFFFF.toInt(), 14, 0x332E7D32, 1)
-        panel.setPadding(dp(12), dp(10), dp(12), dp(10))
+        panel.removeAllViews()
+        panel.background = GlassCardDrawable(palette, 20, isOverlay = true)
+        panel.clipToOutline = true
         panel.elevation = dp(8).toFloat()
-        val width = dp(300)
-        val lp = FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.gravity = Gravity.TOP or Gravity.START
-        lp.leftMargin = dp(12)
-        lp.topMargin = dp(204)
-        panel.layoutParams = lp
+        panel.layoutParams = FrameLayout.LayoutParams(dp(312), wrap, Gravity.TOP or Gravity.LEFT)
         panel.isClickable = true
+        statusTone = null
+        stopButtonStyled = false
+        shownLogs = null
 
-        // 标题栏
-        val header = LinearLayout(activity)
-        header.orientation = LinearLayout.HORIZONTAL
-        header.gravity = Gravity.CENTER_VERTICAL
-        val title = TextView(activity)
-        title.text = "QQ 农牧场助手"
-        title.setTextColor(0xFF1B5E20.toInt())
-        title.textSize = 15f
-        title.setTypeface(null, android.graphics.Typeface.BOLD)
-        val titleLp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        header.addView(title, titleLp)
+        // An outer scroll fallback keeps every action reachable in landscape and with large text.
+        panelScroll = CappedScrollView(activity).apply { isVerticalScrollBarEnabled = false }
+        panel.addView(panelScroll, FrameLayout.LayoutParams(match, wrap))
+        panelBody = vertical().apply { pad(12, 12) }
+        panelScroll.addView(panelBody, FrameLayout.LayoutParams(match, wrap))
+        val shimmer = View(activity).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(withAlpha(palette.sakuraGlow, 0), palette.sakuraGlow,
+                    palette.champagneGlow, withAlpha(palette.champagneGlow, 0))
+            ).apply { cornerRadius = dp(2).toFloat() }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        panelBody.append(shimmer, dp(2))
 
-        val close = TextView(activity)
-        close.text = "✕"
-        close.textSize = 16f
-        close.setTextColor(0xFF6B7269.toInt())
-        close.setPadding(dp(8), dp(2), dp(4), dp(2))
-        close.setOnClickListener { togglePanel(false) }
-        header.addView(close)
-        panel.addView(header)
+        val header = horizontal()
+        val names = vertical().apply {
+            append(label("QQ FARM · v${BuildConfig.VERSION_NAME}", 9f, palette.textTertiary, bold = true).apply {
+                letterSpacing = 0.12f
+            })
+            append(label("QQ 农牧场助手", 16f, palette.textPrimary, bold = true), gap = 2)
+        }
+        header.addView(names, LinearLayout.LayoutParams(0, wrap, 1f))
+        statusPill = label(size = 11f, bold = true).apply { pad(8, 4) }
+        header.addView(statusPill, LinearLayout.LayoutParams(wrap, wrap).apply { marginStart = dp(5) })
+        val close = label("✕", 15f, palette.accentInk, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = GlassButtonDrawable(palette, 18)
+            contentDescription = "关闭控制面板"
+            isFocusable = true
+            setOnClickListener { togglePanel(false) }
+        }
+        header.addView(close, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(8) })
+        panelBody.append(header, gap = 7)
 
-        // 状态
-        stateText = TextView(activity)
-        stateText.textSize = 12f
-        stateText.setTextColor(0xFF37474F.toInt())
-        stateText.setPadding(0, dp(6), 0, dp(6))
-        panel.addView(stateText)
+        stateText = label(size = 12f).apply {
+            background = GlassCardDrawable(palette, 12)
+            pad(10, 7)
+            setLineSpacing(palette.px(2f), 1f)
+        }
+        panelBody.append(stateText, gap = 8)
 
-        // 操作按钮
-        val actions = LinearLayout(activity)
-        actions.orientation = LinearLayout.HORIZONTAL
-        runButton = Button(activity)
-        runButton.text = "立即运行一次"
-        runButton.textSize = 12f
+        val actions = horizontal()
+        runButton = action("立即运行一次", primary = true)
         runButton.setOnClickListener {
             ScriptBridge.requestRunOnce()
             LogBus.add("info", "已请求立即执行一次巡检")
         }
-        toggleButton = Button(activity)
-        toggleButton.textSize = 12f
+        toggleButton = action("开始自动巡检")
         toggleButton.setOnClickListener {
             val cur = GameHooks.currentConfig()
             if (BridgeState.running) {
@@ -251,11 +362,23 @@ class GameOverlayController(private val activity: Activity) {
             }
             main.postDelayed({ refresh() }, 400)
         }
-        actions.addView(runButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        actions.addView(toggleButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        panel.addView(actions)
+        actions.addView(runButton, LinearLayout.LayoutParams(0, dp(38), 1f))
+        actions.addView(toggleButton, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginStart = dp(8) })
+        panelBody.append(actions, gap = 8)
 
-        // 快捷开关
+        panelBody.append(label("QUICK CONTROLS · 快捷开关", 10f, palette.textTertiary, bold = true).apply {
+            letterSpacing = 0.10f
+        }, gap = 10)
+        quickScroll = CappedScrollView(activity).apply {
+            maxHeight = dp(210)
+            isNestedScrollingEnabled = true
+            background = GlassCardDrawable(palette, 12)
+            clipToOutline = true
+            pad(9, 1)
+        }
+        quickRows = vertical()
+        quickScroll.addView(quickRows, FrameLayout.LayoutParams(match, wrap))
+        panelBody.append(quickScroll, gap = 4)
         swSmartSchedule = addSwitch("定时：按成熟时间自动执行") { checked ->
             val c = GameHooks.currentConfig()
             c.smartSchedule = checked
@@ -312,60 +435,56 @@ class GameOverlayController(private val activity: Activity) {
             GameHooks.saveAndPush(c)
         }
 
-        // 诊断
-        diagText = TextView(activity)
-        diagText.textSize = 11f
-        diagText.setTextColor(0xFF455A64.toInt())
-        diagText.setPadding(0, dp(6), 0, dp(4))
-        diagText.typeface = android.graphics.Typeface.MONOSPACE
-        panel.addView(diagText)
-
-        val diagBtn = Button(activity)
-        diagBtn.text = "刷新诊断"
-        diagBtn.textSize = 11f
-        diagBtn.setOnClickListener {
-            ScriptBridge.requestDiag()
-            main.postDelayed({ refresh() }, 300)
+        val diagnostics = horizontal()
+        diagnostics.addView(label("DIAGNOSTICS · 诊断日志", 10f, palette.textTertiary, bold = true).apply {
+            letterSpacing = 0.10f
+        }, LinearLayout.LayoutParams(0, wrap, 1f))
+        val diagBtn = action("刷新诊断").apply {
+            textSize = 11f
+            pad(9, 0)
+            setOnClickListener {
+                ScriptBridge.requestDiag()
+                main.postDelayed({ refresh() }, 300)
+            }
         }
-        panel.addView(diagBtn, LinearLayout.LayoutParams(GroupLayoutParamsWrap, GroupLayoutParamsWrap))
+        diagnostics.addView(diagBtn, LinearLayout.LayoutParams(wrap, dp(32)))
+        panelBody.append(diagnostics, gap = 9)
+        diagText = label(size = 10.5f, ink = palette.unreadInk).apply {
+            typeface = Typeface.MONOSPACE
+            background = PillDrawable(palette.unreadSoft, withAlpha(palette.unread, 92))
+            pad(12, 7)
+        }
+        panelBody.append(diagText, gap = 4)
 
-        // 日志
-        logScroll = ScrollView(activity)
-        logText = TextView(activity)
-        logText.textSize = 10.5f
-        logText.setTextColor(0xFF37474F.toInt())
-        logText.typeface = android.graphics.Typeface.MONOSPACE
-        logScroll.addView(logText)
-        val lsLp = LinearLayout.LayoutParams(GroupLayoutParamsMatch, dp(120))
-        lsLp.topMargin = dp(4)
-        panel.addView(logScroll, lsLp)
+        logScroll = CappedScrollView(activity).apply {
+            maxHeight = dp(120)
+            isNestedScrollingEnabled = true
+            background = GlassCardDrawable(palette, 12)
+            clipToOutline = true
+            pad(9, 6)
+        }
+        logText = label(size = 10.5f).apply {
+            typeface = Typeface.MONOSPACE
+            setLineSpacing(palette.px(2f), 1f)
+        }
+        logScroll.addView(logText, FrameLayout.LayoutParams(match, wrap))
+        panelBody.append(logScroll, gap = 6)
     }
 
-    private val GroupLayoutParamsWrap = ViewGroup.LayoutParams.WRAP_CONTENT
-    private val GroupLayoutParamsMatch = ViewGroup.LayoutParams.MATCH_PARENT
-
     private fun addSwitch(text: String, onChange: (Boolean) -> Unit): ToggleRow {
-        val row = ToggleRow(text, onChange)
-        panel.addView(row, LinearLayout.LayoutParams(GroupLayoutParamsMatch, GroupLayoutParamsWrap))
-        return row
+        if (quickRows.childCount > 0) quickRows.append(View(activity).apply {
+            setBackgroundColor(palette.divider)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, dp(1))
+        return ToggleRow(text, onChange).also { quickRows.append(it) }
     }
 
     private inner class ToggleRow(text: String, private val onChange: (Boolean) -> Unit) : LinearLayout(activity) {
-        private val offColor = 0xFFC5CFC4.toInt()
-        private val onColor = 0xFF2E7D32.toInt()
-        private val capsule = roundBg(offColor, 10)
-        private val thumb = View(activity).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.WHITE)
-            }
-        }
-        private var checked = false
-
+        private val toggle = PorcelainToggleView(activity, palette)
         var isChecked: Boolean
-            get() = checked
+            get() = toggle.checked
             set(value) {
-                if (checked == value) return
+                if (isChecked == value) return
                 setCheckedSilently(value)
                 onChange(value)
             }
@@ -373,43 +492,24 @@ class GameOverlayController(private val activity: Activity) {
         init {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
+            minimumHeight = dp(42)
+            pad(2, 5)
             isFocusable = true
             contentDescription = text
-
-            val track = FrameLayout(activity).apply { background = capsule }
-            track.addView(thumb, FrameLayout.LayoutParams(dp(16), dp(16)).apply {
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                marginStart = dp(2)
-                marginEnd = dp(2)
-            })
-            addView(track, LinearLayout.LayoutParams(dp(36), dp(20)))
-            val label = TextView(activity).apply {
-                this.text = text
-                textSize = 13f
-                setTextColor(0xFF2B332A.toInt())
+            addView(label(text, 12.5f, palette.textPrimary).apply {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            addView(label, LinearLayout.LayoutParams(0, GroupLayoutParamsWrap, 1f).apply {
-                marginStart = dp(8)
-            })
+            }, LinearLayout.LayoutParams(0, wrap, 1f))
+            addView(toggle, LinearLayout.LayoutParams(dp(44), dp(24)).apply { marginStart = dp(8) })
             setOnClickListener { isChecked = !isChecked }
         }
 
-        fun setCheckedSilently(v: Boolean) {
-            if (checked == v) return
-            checked = v
-            capsule.setColor(if (v) onColor else offColor)
-            val lp = thumb.layoutParams as FrameLayout.LayoutParams
-            lp.gravity = (if (v) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
-            thumb.layoutParams = lp
-        }
+        fun setCheckedSilently(v: Boolean) { toggle.checked = v }
 
         override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
             super.onInitializeAccessibilityNodeInfo(info)
             info.className = "android.widget.Switch"
             info.isCheckable = true
-            info.isChecked = checked
+            info.isChecked = isChecked
         }
     }
 
@@ -430,18 +530,63 @@ class GameOverlayController(private val activity: Activity) {
         }
     }
 
-    private fun positionPanelBesideBall() {
-        val lp = panel.layoutParams as? FrameLayout.LayoutParams ?: return
-        val ballLp = ball.layoutParams as? FrameLayout.LayoutParams ?: return
-        val panelWidth = lp.width
-        val leftSpace = ballLp.leftMargin
-        lp.leftMargin = if (leftSpace > panelWidth + dp(24)) {
-            ballLp.leftMargin - panelWidth - dp(8)
-        } else {
-            (ballLp.leftMargin + ball.width - dp(8)).coerceAtLeast(0)
+    private fun ballMinX() = safeInsets.left
+    private fun ballMinY() = safeInsets.top
+    private fun ballMaxX(size: Int) = maxOf(ballMinX(), root.width - safeInsets.right - size)
+    private fun ballMaxY(size: Int) = maxOf(ballMinY(), root.height - safeInsets.bottom - size)
+
+    private fun fitOverlay() {
+        if (root.width == 0 || root.height == 0) return
+        val size = ball.layoutParams as FrameLayout.LayoutParams
+        val x = size.leftMargin.coerceIn(ballMinX(), ballMaxX(size.width))
+        val y = size.topMargin.coerceIn(ballMinY(), ballMaxY(size.height))
+        if (x != size.leftMargin || y != size.topMargin) {
+            size.leftMargin = x
+            size.topMargin = y
+            ball.layoutParams = size
         }
-        lp.topMargin = ballLp.topMargin.coerceIn(0, maxOf(0, root.height - dp(120)))
-        panel.layoutParams = lp
+        val usableWidth = root.width - safeInsets.left - safeInsets.right
+        val usableHeight = root.height - safeInsets.top - safeInsets.bottom
+        val width = minOf(dp(312), usableWidth - dp(12)).coerceAtLeast(1)
+        // On a narrow portrait display, leave room for the ball immediately above or below the panel.
+        val reserveBall = usableWidth < width + size.width + dp(22) && usableHeight >= dp(310)
+        panelScroll.maxHeight = (usableHeight - dp(12) - if (reserveBall) size.height + dp(6) else 0).coerceAtLeast(1)
+        quickScroll.maxHeight = minOf(dp(210), (usableHeight * 0.34f).toInt()).coerceAtLeast(1)
+        logScroll.maxHeight = minOf(dp(120), (usableHeight * 0.24f).toInt()).coerceAtLeast(1)
+        val lp = panel.layoutParams
+        if (lp.width != width) {
+            lp.width = width
+            panel.layoutParams = lp
+        }
+        if (panelVisible) positionPanelBesideBall()
+    }
+
+    private fun positionPanelBesideBall() {
+        if (root.width == 0 || root.height == 0) return
+        val anchor = ball.layoutParams as FrameLayout.LayoutParams
+        val w = panel.layoutParams.width
+        val h = panel.measuredHeight
+        val gap = dp(6)
+        val minX = safeInsets.left + gap
+        val maxX = (root.width - safeInsets.right - w - gap).coerceAtLeast(minX)
+        val minY = safeInsets.top + gap
+        val maxY = (root.height - safeInsets.bottom - h - gap).coerceAtLeast(minY)
+        val rightOfBall = anchor.leftMargin + anchor.width + gap
+        val leftOfBall = anchor.leftMargin - w - gap
+        val below = anchor.topMargin + anchor.height + gap
+        val above = anchor.topMargin - h - gap
+        val y = anchor.topMargin.coerceIn(minY, maxY)
+        val x = anchor.leftMargin.coerceIn(minX, maxX)
+        val (px, py) = when {
+            rightOfBall <= maxX -> rightOfBall.coerceAtLeast(minX) to y
+            leftOfBall >= minX -> leftOfBall.coerceAtMost(maxX) to y
+            below <= maxY -> x to below.coerceAtLeast(minY)
+            above >= minY -> x to above.coerceAtMost(maxY)
+            below - minY <= maxY - above -> x to maxY
+            else -> x to minY
+        }
+        panel.translationX = px.toFloat()
+        panel.translationY = py.toFloat()
     }
 
     // ------------------------------------------------------------------
@@ -453,7 +598,17 @@ class GameOverlayController(private val activity: Activity) {
             if (!attached) return@post
             try {
                 val running = BridgeState.running
-                ball.setState(running, BridgeState.busy)
+                val tripped = BridgeState.tripped
+                val busy = BridgeState.busy
+                ball.setState(when {
+                    tripped -> BallState.TRIPPED
+                    busy -> BallState.BUSY
+                    running && BridgeState.gameConnected -> BallState.RUNNING
+                    !BridgeState.gameConnected -> BallState.WAITING
+                    else -> BallState.PAUSED
+                })
+                if (!panelVisible) return@post
+                styleStatus(running, tripped)
                 toggleButton.text = if (running) "暂停自动巡检" else "开始自动巡检"
 
                 renderState()
@@ -473,7 +628,11 @@ class GameOverlayController(private val activity: Activity) {
         val target = if (running) BridgeState.nextRunAt else BridgeState.nextHarvestAt
         val reason = if (running) BridgeState.nextRunReason else BridgeState.nextHarvestReason
         stateText.text = buildString {
-            append(if (running) "自动巡检：运行中" else "自动巡检：已暂停")
+            append(when {
+                BridgeState.tripped -> "自动巡检：已熔断"
+                running -> "自动巡检：运行中"
+                else -> "自动巡检：已暂停"
+            })
             if (BridgeState.busy) append("（执行中…）")
             if (target > now || (running && target > 0L)) {
                 append(if (running) "\n下次：" else "\n预计可收：")
@@ -483,6 +642,10 @@ class GameOverlayController(private val activity: Activity) {
                 append("）")
             } else if (running && !BridgeState.busy) {
                 append("\n下次：等待网络恢复")
+            }
+            if (running && BridgeState.nextHarvestAt > now) {
+                append("\n预计可收：").append(clock.format(Date(BridgeState.nextHarvestAt)))
+                if (BridgeState.nextHarvestReason.isNotEmpty()) append(" · ").append(BridgeState.nextHarvestReason)
             }
             append("\n最近：").append(BridgeState.lastSummary.ifEmpty { "暂无记录" })
             append("\n更新：").append(if (BridgeState.lastUpdateAt > 0) timeAgo(BridgeState.lastUpdateAt) else "等待游戏内脚本上报")
@@ -501,7 +664,6 @@ class GameOverlayController(private val activity: Activity) {
 
     private fun syncSwitches() {
         val c = GameHooks.currentConfig()
-        cfg = c
         swSmartSchedule.setCheckedSilently(c.smartSchedule)
         swNotifyOnHarvest.setCheckedSilently(c.notifyOnHarvest)
         swAutoRefreshUi.setCheckedSilently(c.autoRefreshUi)
@@ -513,24 +675,60 @@ class GameOverlayController(private val activity: Activity) {
         swWelfare.setCheckedSilently(c.mallDailyFree || c.dailyShare || c.mysteryShop)
     }
 
+    private fun styleStatus(running: Boolean, tripped: Boolean) {
+        val tone = when {
+            tripped -> "已熔断"
+            running -> "运行中"
+            else -> "已暂停"
+        }
+        if (tone != statusTone) {
+            statusTone = tone
+            val (ink, soft, edge) = when {
+                tripped -> Triple(palette.danger, palette.dangerSoft, withAlpha(palette.danger, 100))
+                running -> Triple(palette.mintInk, palette.mintSoft, withAlpha(palette.mint, 110))
+                else -> Triple(palette.accentInk, palette.accentSoft, palette.roseBorder)
+            }
+            statusPill.text = tone
+            statusPill.setTextColor(ink)
+            statusPill.background = PillDrawable(soft, edge)
+        }
+        if (running != stopButtonStyled) {
+            stopButtonStyled = running
+            toggleButton.background = GlassButtonDrawable(palette, 11, running,
+                if (running) palette.dangerSoft else palette.accentSoft)
+            toggleButton.setTextColor(if (running) palette.danger else palette.accentInk)
+        }
+    }
+
     private fun renderLogs() {
         val logs = LogBus.snapshot()
+        if (logs == shownLogs) return
+        shownLogs = logs
         if (logs.isEmpty()) {
             logText.text = "（暂无日志）"
             return
         }
-        val sb = StringBuilder()
-        for (e in logs) {
-            sb.append(e.time).append(' ')
-            when (e.level) {
-                "error" -> sb.append("[错误] ")
-                "warn" -> sb.append("[警告] ")
-                else -> sb.append("[信息] ")
-            }
-            sb.append(e.msg).append('\n')
+        val sb = SpannableStringBuilder()
+        fun add(value: CharSequence, color: Int) {
+            val start = sb.length
+            sb.append(value)
+            sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
-        logText.text = sb.toString().trimEnd()
-        logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+        for ((i, entry) in logs.withIndex()) {
+            if (i > 0) sb.append('\n')
+            add(entry.time, palette.textTertiary)
+            val (prefix, ink) = when (entry.level) {
+                "error" -> " [错误] " to palette.danger
+                "warn" -> " [警告] " to palette.warn
+                else -> " [信息] " to palette.textSecondary
+            }
+            add(prefix + entry.msg, ink)
+        }
+        logText.text = sb
+        val scroller = logScroll
+        val output = logText
+        // Scroll only the log well; fullScroll() could shift focus and jump the outer panel.
+        scroller.post { scroller.scrollTo(0, output.height) }
     }
 
     private fun timeAgo(ts: Long): String {
@@ -546,55 +744,108 @@ class GameOverlayController(private val activity: Activity) {
     // ------------------------------------------------------------------
     // 悬浮球（自绘，避免任何资源依赖）
     // ------------------------------------------------------------------
-    private class BallView(activity: Activity) : View(activity) {
-        private var running = false
-        private var busy = false
-        private val bg = GradientDrawable()
-        private val paintText = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        private val paintDot = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        private val paintRing = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private enum class BallState(val description: String, val dot: Int) {
+        RUNNING("运行中", 0xFF489985.toInt()),
+        BUSY("执行中", 0xFFE5A94C.toInt()),
+        TRIPPED("已熔断", 0xFFD6456B.toInt()),
+        WAITING("等待游戏会话", 0xFFA68E9B.toInt()),
+        PAUSED("已暂停", 0xFFA68E9B.toInt())
+    }
+
+    private class BallView(activity: Activity, private var palette: PorcelainPalette) : View(activity) {
+        private var state = BallState.WAITING
+        private val face = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val glyph = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        private val reflection = RectF()
+        private var shadow: Shader? = null
+        private var glaze: Shader? = null
+        private var rim: Shader? = null
+        private var highlight: Shader? = null
+        private var radius = 0f
 
         init {
-            bg.shape = GradientDrawable.OVAL
-            bg.setColor(0xCC2E7D32.toInt())
-            bg.setStroke(2, 0x66FFFFFF)
-            background = bg
-            paintText.color = Color.WHITE
-            paintText.textSize = 34f
-            paintText.textAlign = android.graphics.Paint.Align.CENTER
-            paintText.isFakeBoldText = true
-            paintDot.style = android.graphics.Paint.Style.FILL
-            paintRing.style = android.graphics.Paint.Style.STROKE
-            paintRing.strokeWidth = 3f
-            paintRing.color = 0xFFFFFFFF.toInt()
-            isClickable = true
+            isFocusable = true
+            contentDescription = "农牧场控制球 · ${state.description}"
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    val inset = palette.dp(4)
+                    if (view.width <= inset * 2 || view.height <= inset * 2) return
+                    outline.setOval(inset, inset, view.width - inset, view.height - inset)
+                    outline.alpha = 0.32f
+                }
+            }
         }
 
-        fun setState(running: Boolean, busy: Boolean) {
-            if (this.running == running && this.busy == busy) return
-            this.running = running
-            this.busy = busy
+        fun restyle(palette: PorcelainPalette) {
+            this.palette = palette
+            prepare(width, height)
+            invalidateOutline()
             invalidate()
         }
 
-        override fun onDraw(canvas: android.graphics.Canvas) {
-            super.onDraw(canvas)
-            val cx = width / 2f
-            // 文字
-            val fm = paintText.fontMetrics
-            val baseline = height / 2f - (fm.ascent + fm.descent) / 2f - height * 0.06f
-            canvas.drawText("农", cx, baseline, paintText)
-            // 状态点
-            val r = width * 0.11f
-            val dx = width - r * 2.1f
-            val dy = r * 1.6f
-            paintDot.color = when {
-                busy -> 0xFFFFB300.toInt()
-                running -> 0xFF4CD964.toInt()
-                else -> 0xFFB0BEC5.toInt()
-            }
-            canvas.drawCircle(dx, dy, r, paintRing)
-            canvas.drawCircle(dx, dy, r, paintDot)
+        fun setState(state: BallState) {
+            if (this.state == state) return
+            this.state = state
+            contentDescription = "农牧场控制球 · ${state.description}"
+            invalidate()
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = prepare(w, h)
+
+        private fun prepare(w: Int, h: Int) {
+            if (w <= 0 || h <= 0) return
+            val x = w / 2f
+            val y = h / 2f
+            radius = minOf(x, y) * 0.85f
+            shadow = RadialGradient(x, y + palette.px(1.5f), minOf(x, y),
+                intArrayOf(palette.ballShadow, palette.ballShadow, withAlpha(palette.ballShadow, 0)),
+                floatArrayOf(0f, 0.75f, 1f), Shader.TileMode.CLAMP)
+            glaze = LinearGradient(x - radius / 2f, y - radius, x + radius / 2f, y + radius,
+                palette.ballTop, palette.ballBot, Shader.TileMode.CLAMP)
+            rim = LinearGradient(x - radius, y - radius, x + radius, y + radius,
+                intArrayOf(palette.ballRing, palette.roseBorder, palette.ballRing), null, Shader.TileMode.CLAMP)
+            reflection.set(x - radius * 0.86f, y - radius * 0.86f, x + radius * 0.86f, y + radius * 0.86f)
+            highlight = LinearGradient(0f, reflection.top, 0f, y,
+                palette.pearlHighlight, withAlpha(palette.pearlHighlight, 0), Shader.TileMode.CLAMP)
+            glyph.textSize = palette.px(23f)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val x = width / 2f
+            val y = height / 2f
+            if (glaze == null) return
+            face.style = Paint.Style.FILL
+            face.color = Color.WHITE
+            face.shader = shadow
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), face)
+            face.shader = glaze
+            canvas.drawCircle(x, y, radius, face)
+            face.style = Paint.Style.STROKE
+            face.strokeWidth = palette.px(1f)
+            face.shader = rim
+            canvas.drawCircle(x, y, radius, face)
+            face.strokeWidth = palette.px(1.6f)
+            face.strokeCap = Paint.Cap.ROUND
+            face.shader = highlight
+            canvas.drawArc(reflection, 196f, 148f, false, face)
+            face.shader = null
+            face.style = Paint.Style.FILL
+
+            val baseline = y - (glyph.ascent() + glyph.descent()) / 2f
+            glyph.color = if (palette.dark) palette.canvasBase else palette.onPrimary
+            canvas.drawText("农", x, baseline + palette.px(1f), glyph)
+            glyph.color = palette.accentInk
+            canvas.drawText("农", x, baseline, glyph)
+
+            val dotX = x + radius * 0.69f
+            val dotY = y - radius * 0.72f
+            face.color = if (palette.dark) palette.canvasBase else palette.onPrimary
+            canvas.drawCircle(dotX, dotY, palette.px(5.4f), face)
+            face.color = state.dot
+            canvas.drawCircle(dotX, dotY, palette.px(3.8f), face)
         }
     }
 }
