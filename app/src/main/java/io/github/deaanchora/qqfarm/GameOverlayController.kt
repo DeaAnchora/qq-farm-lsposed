@@ -30,6 +30,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -403,6 +404,11 @@ class GameOverlayController(private val activity: Activity) {
             GameHooks.saveAndPush(c)
         }
         swNotifyOnHarvest = addSwitch("通知：成熟时发系统通知提醒") { checked ->
+            if (checked && !ConfigStore.readFromModule().notifyOnHarvest) {
+                swNotifyOnHarvest.setCheckedSilently(false)
+                Toast.makeText(activity, "请先在模块设置中开启本地收获提醒", Toast.LENGTH_SHORT).show()
+                return@addSwitch
+            }
             val c = GameHooks.currentConfig()
             c.notifyOnHarvest = checked
             GameHooks.saveAndPush(c)

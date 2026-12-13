@@ -269,7 +269,10 @@ object GameHooks {
                 val act = param.thisObject as? Activity ?: return
                 if (!isGameActivityLike(act)) return
                 handleGameActivity(act, "$label:${act.javaClass.simpleName}")
-                if (label == "ActivityOnResume" && farmActive) SmartScheduler.checkDueOnResume()
+                if (label == "ActivityOnResume" && farmActive) {
+                    HarvestNotifyBridge.entered(act)
+                    SmartScheduler.checkDueOnResume()
+                }
             } catch (t: Throwable) {
                 XposedBridge.log("[${C.TAG}] $label hook 异常: $t")
             }
@@ -347,6 +350,7 @@ object GameHooks {
                         activity = act
                         refreshFarmState(param.thisObject, "onRuntimeAttachActivity")
                         if (farmActive) {
+                            HarvestNotifyBridge.entered(act)
                             showOverlay(act, container)
                         }
                     } catch (t: Throwable) {
@@ -409,6 +413,7 @@ object GameHooks {
         }
         val act = activity
         if (act != null) {
+            HarvestNotifyBridge.entered(act)
             showOverlay(act, null)
         }
         if (preloadFinished && !ScriptBridge.isInjected()) {

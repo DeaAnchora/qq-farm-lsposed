@@ -253,6 +253,7 @@ object ScriptBridge {
     }
 
     private fun resetSchedule() {
+        HarvestNotifyBridge.resetCycle()
         BridgeState.running = false
         BridgeState.busy = false
         BridgeState.tripped = false
@@ -276,14 +277,28 @@ object ScriptBridge {
         BridgeState.nextRunAt = o.optLong("nextRunAt")
         SmartScheduler.sync(appContext, BridgeState.running, BridgeState.nextRunAt, BridgeState.nextRunReason)
 
-        val notify = ConfigStore.resolveForGame(appContext).notifyOnHarvest
+        val cfg = ConfigStore.resolveForGame(appContext)
         // Startup packets have no harvest observation yet; they must not clear a persisted alarm.
-        if (!notify || o.optBoolean("harvestScheduleKnown", BridgeState.nextHarvestAt > 0L)) {
+        val harvestScheduleKnown = o.optBoolean("harvestScheduleKnown", BridgeState.nextHarvestAt > 0L)
+        if ((cfg.notifyOnHarvest && harvestScheduleKnown) ||
+            (!cfg.notifyOnHarvest && HarvestNotifyBridge.hasEnabledPlan())
+        ) {
             HarvestNotifyBridge.sync(
-                appContext, notify, BridgeState.nextHarvestAt, BridgeState.nextHarvestReason,
+                appContext, cfg.notifyOnHarvest, BridgeState.nextHarvestAt, BridgeState.nextHarvestReason,
                 BridgeState.farmNextAt, BridgeState.ranchNextAt
             )
         }
+        if (cfg.cloudNotifyEnabled && harvestScheduleKnown) {
+            CloudNotifyClient.sync(
+                true, cfg.cloudNotifyUrl, cfg.cloudNotifyToken,
+                BridgeState.nextHarvestAt, BridgeState.nextHarvestReason,
+                BridgeState.farmNextAt, BridgeState.ranchNextAt
+            )
+        } else if (!cfg.cloudNotifyEnabled) {
+            CloudNotifyClient.cancelEnabledPlan()
+        }
+        HarvestNotifyBridge.progress(appContext, BridgeState.busy, harvestScheduleKnown,
+            o.optString("summary", o.optString("lastSummary")), BridgeState.nextHarvestAt)
     }
 
     // ------------------------------------------------------------------
@@ -358,6 +373,7 @@ object ScriptBridge {
 
             "summary" -> {
                 BridgeState.lastSummary = o.optString("text", "")
+                HarvestNotifyBridge.summary(BridgeState.lastSummary)
                 BridgeState.notifyChanged()
             }
 

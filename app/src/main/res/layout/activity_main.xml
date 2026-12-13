@@ -41,11 +41,16 @@
                         android:id="@+id/versionBadge" android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:textSize="11sp"
                         android:textStyle="bold" />
+                    <Button
+                        android:id="@+id/btnAbout"
+                        style="@style/PorcelainCapsuleAction"
+                        android:layout_marginStart="8dp"
+                        android:text="@string/about_title" />
                 </LinearLayout>
-                <TextView style="@style/PorcelainHeroTitle" android:text="QQ 农牧场助手" />
+                <TextView style="@style/PorcelainHeroTitle" android:text="@string/module_display_name" />
                 <TextView
                     style="@style/PorcelainBody"
-                    android:text="《QQ经典农场》· 仅操作自家农牧场" android:layout_marginTop="3dp" />
+                    android:text="@string/module_tagline" android:layout_marginTop="3dp" />
                 <TextView
                     style="@style/PorcelainBody"
                     android:text="正在检测模块状态…"
@@ -79,6 +84,87 @@
                         style="@style/PorcelainAction"
                         android:id="@+id/btnOpenFarm"
                         android:text="@string/open_qq_farm" android:layout_weight="1" android:layout_marginStart="10dp" />
+                </LinearLayout>
+            </LinearLayout>
+            <LinearLayout style="@style/PorcelainCard">
+                <TextView style="@style/PorcelainEyebrow" android:text="@string/cloud_notify_eyebrow" />
+                <TextView style="@style/PorcelainSectionTitle" android:text="@string/cloud_notify_title" />
+                <Switch
+                    android:id="@+id/swCloudNotifyEnabled"
+                    style="@style/RowSwitch"
+                    android:text="@string/cloud_notify_enabled" />
+                <TextView style="@style/PorcelainHint" android:text="@string/cloud_notify_description" />
+                <TextView
+                    style="@style/PorcelainFieldLabel"
+                    android:labelFor="@+id/etCloudNotifyUrl"
+                    android:text="@string/cloud_notify_url" />
+                <EditText
+                    android:id="@id/etCloudNotifyUrl"
+                    style="@style/PorcelainInput"
+                    android:layout_width="match_parent"
+                    android:hint="@string/cloud_notify_url_hint"
+                    android:importantForAutofill="no"
+                    android:inputType="textUri"
+                    android:saveEnabled="false"
+                    android:singleLine="true" />
+                <TextView
+                    style="@style/PorcelainFieldLabel"
+                    android:labelFor="@+id/etCloudNotifyToken"
+                    android:text="@string/cloud_notify_token" />
+                <EditText
+                    android:id="@id/etCloudNotifyToken"
+                    style="@style/PorcelainInput"
+                    android:layout_width="match_parent"
+                    android:hint="@string/cloud_notify_token_hint"
+                    android:importantForAutofill="no"
+                    android:inputType="textPassword"
+                    android:saveEnabled="false"
+                    android:singleLine="true" />
+                <TextView
+                    android:id="@+id/tvCloudSchedule"
+                    style="@style/PorcelainHint"
+                    android:layout_marginTop="10dp"
+                    android:text="@string/cloud_notify_status_off" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+                    <Button
+                        android:id="@+id/btnRefreshCloudSchedule"
+                        style="@style/PorcelainAction"
+                        android:layout_weight="1"
+                        android:text="@string/cloud_notify_refresh" />
+                    <Button
+                        android:id="@+id/btnTestCloudNotify"
+                        style="@style/PorcelainAction"
+                        android:layout_marginStart="10dp"
+                        android:layout_weight="1"
+                        android:text="@string/cloud_notify_test" />
+                </LinearLayout>
+            </LinearLayout>
+            <LinearLayout style="@style/PorcelainCard">
+                <TextView style="@style/PorcelainEyebrow" android:text="@string/ff_eyebrow" />
+                <TextView style="@style/PorcelainSectionTitle" android:text="@string/ff_title" />
+                <TextView android:id="@+id/ff_status" style="@style/PorcelainHint" />
+                <Switch android:id="@+id/ff_click" style="@style/RowSwitch" android:text="@string/ff_click" />
+                <Switch android:id="@+id/ff_auto" style="@style/RowSwitch" android:text="@string/ff_auto" />
+                <TextView style="@style/PorcelainFieldLabel" android:text="@string/ff_style" />
+                <Spinner android:id="@+id/ff_style" android:layout_width="match_parent" android:layout_height="48dp" />
+                <TextView style="@style/PorcelainFieldLabel" android:text="@string/ff_corner" />
+                <Spinner android:id="@+id/ff_corner" android:layout_width="match_parent" android:layout_height="48dp" />
+                <Switch android:id="@+id/ff_close" style="@style/RowSwitch" android:text="@string/ff_close" />
+                <TextView style="@style/PorcelainFieldLabel" android:text="@string/ff_lock" />
+                <Spinner android:id="@+id/ff_lock" android:layout_width="match_parent" android:layout_height="48dp" />
+                <Switch android:id="@+id/ff_listen" style="@style/RowSwitch" android:text="@string/ff_listen" />
+                <TextView style="@style/PorcelainHint" android:text="@string/ff_hint" />
+                <EditText android:id="@+id/ff_pkg" style="@style/PorcelainInput" android:layout_width="match_parent"
+                    android:singleLine="true" android:inputType="textNoSuggestions" android:hint="@string/ff_pkg" />
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp" android:orientation="horizontal">
+                    <Button android:id="@+id/ff_test" style="@style/PorcelainAction" android:layout_weight="1" android:text="@string/ff_test" />
+                    <Button android:id="@+id/ff_settings" style="@style/PorcelainAction" android:layout_weight="1"
+                        android:layout_marginStart="10dp" android:text="@string/ff_settings" />
                 </LinearLayout>
             </LinearLayout>
             <LinearLayout style="@style/PorcelainCard">

@@ -17,6 +17,54 @@
     <string name="open_farm_failed">无法打开QQ农场，请检查QQ是否已安装或更新</string>
     <string name="harvest_notify_status">收获提醒：%1$s\n通知权限：%2$s\n精确闹钟：%3$s\n下次提醒：%4$s</string>
 
+    <string name="cloud_notify_eyebrow">CLOUD PUSH</string>
+    <string name="cloud_notify_title">云端定时推送（免后台保活）</string>
+    <string name="cloud_notify_enabled">启用云端定时推送</string>
+    <string name="cloud_notify_description">开启后可将收获时间同步到自建推送服务器（如 Cloudflare Worker）定时提醒。关闭上方本地提醒后，模块不再需要后台保活或闹钟权限。</string>
+    <string name="cloud_notify_url">服务器地址（推荐 HTTPS）</string>
+    <string name="cloud_notify_url_hint">https://your-worker.example.com</string>
+    <string name="cloud_notify_token">服务器密钥</string>
+    <string name="cloud_notify_token_hint">填写服务端 SYNC_TOKEN</string>
+    <string name="cloud_notify_refresh">刷新预定时间</string>
+    <string name="cloud_notify_refresh_success">已刷新云端预定时间</string>
+    <string name="cloud_notify_refresh_failed">云端预定时间查询失败：%1$s</string>
+    <string name="cloud_notify_test">测试云端推送</string>
+    <string name="cloud_notify_missing">请先填写服务器地址和 Token</string>
+    <string name="cloud_notify_test_success">测试请求已被服务器接受</string>
+    <string name="cloud_notify_test_failed">云端推送测试失败：%1$s</string>
+    <string name="cloud_notify_status_on">云端推送：已开启</string>
+    <string name="cloud_notify_status_off">云端推送：未开启</string>
+    <string name="cloud_notify_status_incomplete">云端推送：已开启（请填写服务器地址和密钥）</string>
+    <string name="cloud_notify_status_loading">云端推送：已开启 · 正在查询云端预定时间…</string>
+    <string name="cloud_notify_schedule_none">云端预定：暂无预约（进入游戏后自动同步）</string>
+    <string name="cloud_notify_schedule_failed">云端预定：查询失败（%1$s）</string>
+
+    <string name="module_display_name">QQ 农牧场助手</string>
+    <string name="module_tagline">《QQ经典农场》· 仅操作自家农牧场</string>
+    <string name="version_badge_format" translatable="false">v%1$s</string>
+    <string name="about_title">关于</string>
+    <string name="about_back">← 返回</string>
+    <string name="about_open_source">GitHub 与开源信息</string>
+    <string name="about_github_profile">GitHub 作者：DeaAnchora</string>
+    <string name="about_github_profile_url" translatable="false">https://github.com/DeaAnchora</string>
+    <string name="about_open_github_profile">打开主页</string>
+    <string name="about_github_repo">GitHub 开源仓库</string>
+    <string name="about_github_repo_url" translatable="false">https://github.com/DeaAnchora/qq-farm-lsposed</string>
+    <string name="about_open_github_repo">打开仓库</string>
+    <string name="about_lsposed_repo">LSPosed 模块仓库</string>
+    <string name="about_lsposed_repo_url" translatable="false">https://github.com/Xposed-Modules-Repo/io.github.deaanchora.qqfarm</string>
+    <string name="about_open_lsposed_repo">打开模块仓库</string>
+    <string name="about_license">开源协议</string>
+    <string name="about_license_name" translatable="false">GPL-3.0 License</string>
+    <string name="about_license_description">本项目按 GPL-3.0 协议开源，欢迎参与共建，仅供学习交流。</string>
+    <string name="about_link_clip_label">项目链接</string>
+    <string name="about_copy_link">复制链接</string>
+    <string name="about_copy_target">复制链接：%1$s</string>
+    <string name="about_link_copied">链接已复制到剪贴板</string>
+    <string name="about_copy_failed">无法复制链接</string>
+    <string name="about_open_failed_copied">无法打开链接，已复制到剪贴板</string>
+    <string name="about_open_and_copy_failed">无法打开链接，且复制失败</string>
+
     <string-array name="xposed_scope">
         <item>com.tencent.mobileqq</item>
     </string-array>
@@ -25,5 +73,42 @@
         <item>优先背包种子，不足时购买24小时种子</item>
         <item>直接购买最贵的已解锁24小时种子</item>
         <item>使用指定种子 ID</item>
+    </string-array>
+    <string name="ff_eyebrow">HYPEROS FREEFORM</string>
+    <string name="ff_title">HyperOS 小窗与自动执行</string>
+    <string name="ff_yes">已检测到 HyperOS · 正在检测 Root 权限</string>
+    <string name="ff_root_ready">已检测到 HyperOS · Root 小窗控制已就绪</string>
+    <string name="ff_root_missing">已检测到 HyperOS · 未授予 Root（HyperOS 4 / Android 17 需在 KernelSU/Magisk 中为本模块开启超级用户权限以直接拉起并缩小/关闭小窗）</string>
+    <string name="ff_other_root">支持 Root 小窗控制。</string>
+    <string name="ff_no">非 HyperOS 设备，标准小窗支持取决于系统兼容性。</string>
+    <string name="ff_granted">通知使用权：已授权</string>
+    <string name="ff_denied">通知使用权：未授权</string>
+    <string name="ff_click">点击通知时以小窗模式打开 QQ 农场</string>
+    <string name="ff_auto">通知到达时自动小窗拉起并执行任务</string>
+    <string name="ff_style">小窗停靠形态</string>
+    <string name="ff_corner">迷你小窗停靠角落</string>
+    <string name="ff_close">自动任务完成后自动关闭小窗</string>
+    <string name="ff_lock">锁屏时收到自动通知</string>
+    <string name="ff_listen">启用通用通知监听（兼容其他推送软件）</string>
+    <string name="ff_hint">Pocket Notify 广播唤醒无需启用通用监听，默认无常驻服务。部分后台启动及窗口操作需要 Root 授权。</string>
+    <string name="ff_pkg">其他推送应用包名（可选）</string>
+    <string name="ff_test">测试小窗打开</string>
+    <string name="ff_settings">通知使用权</string>
+    <string name="ff_missing">系统未提供通知使用权设置入口。</string>
+    <string-array name="ff_style_entries">
+        <item>角落迷你小窗（推荐）</item>
+        <item>贴边小窗（实验性）</item>
+        <item>仅保持标准小窗</item>
+    </string-array>
+    <string-array name="ff_corner_entries">
+        <item>右上角</item>
+        <item>左上角</item>
+        <item>右下角</item>
+        <item>左下角</item>
+    </string-array>
+    <string-array name="ff_lock_entries">
+        <item>锁屏暂存，解锁后自动补拉</item>
+        <item>锁屏时跳过</item>
+        <item>始终尝试拉起</item>
     </string-array>
 </resources>

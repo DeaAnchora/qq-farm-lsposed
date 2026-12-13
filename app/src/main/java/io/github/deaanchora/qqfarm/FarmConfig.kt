@@ -13,6 +13,17 @@ data class FarmConfig(
     var intervalMin: Int = 10,
     var smartSchedule: Boolean = true,
     var notifyOnHarvest: Boolean = true,
+    var freeformOnClick: Boolean = true,
+    var freeformAutoLaunch: Boolean = false,
+    var freeformWindowStyle: String = "mini",
+    var freeformCorner: Int = 2,
+    var freeformAutoClose: Boolean = true,
+    var freeformLockPolicy: String = "defer_unlock",
+    var freeformListenNotifications: Boolean = false,
+    var freeformListenPackage: String = "",
+    var cloudNotifyEnabled: Boolean = false,
+    var cloudNotifyUrl: String = "",
+    var cloudNotifyToken: String = "",
     val excludeFromRecents: Boolean = true,
     val autoRefreshUi: Boolean = true,
     var jitterPct: Int = 20,
@@ -99,11 +110,28 @@ data class FarmConfig(
         return o.toString()
     }
 
-    fun writeTo(edit: SharedPreferences.Editor) {
+    fun writeTo(edit: SharedPreferences.Editor, includeCloud: Boolean = true) {
         edit.putBoolean(K.ENABLED, enabled)
         edit.putInt(K.INTERVAL, intervalMin)
         edit.putBoolean(K.SMART_SCHEDULE, smartSchedule)
         edit.putBoolean(K.NOTIFY_ON_HARVEST, notifyOnHarvest)
+        if (includeCloud) {
+            edit.putBoolean(K.FREEFORM_ON_CLICK, freeformOnClick)
+            edit.putBoolean(K.FREEFORM_AUTO_LAUNCH, freeformAutoLaunch)
+            edit.putString(K.FREEFORM_WINDOW_STYLE, freeformWindowStyle)
+            edit.putInt(K.FREEFORM_CORNER, freeformCorner)
+            edit.putBoolean(K.FREEFORM_AUTO_CLOSE, freeformAutoClose)
+            edit.putString(K.FREEFORM_LOCK_POLICY, freeformLockPolicy)
+            edit.putBoolean(K.FREEFORM_LISTEN_NOTIFICATIONS, freeformListenNotifications)
+            edit.putString(K.FREEFORM_LISTEN_PACKAGE, freeformListenPackage)
+            edit.putBoolean(K.CLOUD_NOTIFY_ENABLED, cloudNotifyEnabled)
+            edit.putString(K.CLOUD_NOTIFY_URL, cloudNotifyUrl)
+            edit.putString(K.CLOUD_NOTIFY_TOKEN, cloudNotifyToken)
+        } else {
+            edit.remove(K.CLOUD_NOTIFY_ENABLED)
+            edit.remove(K.CLOUD_NOTIFY_URL)
+            edit.remove(K.CLOUD_NOTIFY_TOKEN)
+        }
         edit.putBoolean(K.EXCLUDE_FROM_RECENTS, excludeFromRecents)
         edit.putBoolean(K.AUTO_REFRESH_UI, autoRefreshUi)
         edit.putInt(K.JITTER, jitterPct)
@@ -137,6 +165,17 @@ data class FarmConfig(
         const val INTERVAL = "interval_min"
         const val SMART_SCHEDULE = "smart_schedule"
         const val NOTIFY_ON_HARVEST = "notify_on_harvest"
+        const val FREEFORM_ON_CLICK = "freeform_on_click"
+        const val FREEFORM_AUTO_LAUNCH = "freeform_auto_launch"
+        const val FREEFORM_WINDOW_STYLE = "freeform_window_style"
+        const val FREEFORM_CORNER = "freeform_corner"
+        const val FREEFORM_AUTO_CLOSE = "freeform_auto_close"
+        const val FREEFORM_LOCK_POLICY = "freeform_lock_policy"
+        const val FREEFORM_LISTEN_NOTIFICATIONS = "freeform_listen_notifications"
+        const val FREEFORM_LISTEN_PACKAGE = "freeform_listen_package"
+        const val CLOUD_NOTIFY_ENABLED = "cloud_notify_enabled"
+        const val CLOUD_NOTIFY_URL = "cloud_notify_url"
+        const val CLOUD_NOTIFY_TOKEN = "cloud_notify_token"
         const val EXCLUDE_FROM_RECENTS = "exclude_from_recents"
         const val AUTO_REFRESH_UI = "auto_refresh_ui"
         const val JITTER = "jitter_pct"
@@ -171,6 +210,17 @@ data class FarmConfig(
                 enabled = p.getBoolean(K.ENABLED, d.enabled),
                 smartSchedule = p.getBoolean(K.SMART_SCHEDULE, d.smartSchedule),
                 notifyOnHarvest = p.getBoolean(K.NOTIFY_ON_HARVEST, d.notifyOnHarvest),
+                freeformOnClick = p.getBoolean(K.FREEFORM_ON_CLICK, d.freeformOnClick),
+                freeformAutoLaunch = p.getBoolean(K.FREEFORM_AUTO_LAUNCH, d.freeformAutoLaunch),
+                freeformWindowStyle = p.getString(K.FREEFORM_WINDOW_STYLE, d.freeformWindowStyle).orEmpty(),
+                freeformCorner = p.getInt(K.FREEFORM_CORNER, d.freeformCorner),
+                freeformAutoClose = p.getBoolean(K.FREEFORM_AUTO_CLOSE, d.freeformAutoClose),
+                freeformLockPolicy = p.getString(K.FREEFORM_LOCK_POLICY, d.freeformLockPolicy).orEmpty(),
+                freeformListenNotifications = p.getBoolean(K.FREEFORM_LISTEN_NOTIFICATIONS, d.freeformListenNotifications),
+                freeformListenPackage = p.getString(K.FREEFORM_LISTEN_PACKAGE, d.freeformListenPackage).orEmpty(),
+                cloudNotifyEnabled = p.getBoolean(K.CLOUD_NOTIFY_ENABLED, d.cloudNotifyEnabled),
+                cloudNotifyUrl = p.getString(K.CLOUD_NOTIFY_URL, d.cloudNotifyUrl).orEmpty(),
+                cloudNotifyToken = p.getString(K.CLOUD_NOTIFY_TOKEN, d.cloudNotifyToken).orEmpty(),
                 excludeFromRecents = p.getBoolean(K.EXCLUDE_FROM_RECENTS, d.excludeFromRecents),
                 autoRefreshUi = p.getBoolean(K.AUTO_REFRESH_UI, d.autoRefreshUi),
                 intervalMin = p.getInt(K.INTERVAL, d.intervalMin).coerceIn(3, 60),

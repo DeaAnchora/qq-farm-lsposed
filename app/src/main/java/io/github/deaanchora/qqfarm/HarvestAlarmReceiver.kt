@@ -19,6 +19,15 @@ class HarvestAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         try {
             when (intent.action) {
+                FreeformRules.EXTERNAL -> {
+                    if (Build.VERSION.SDK_INT >= 34 && sentFromPackage?.let { it != FreeformRules.PN } == true) return
+                    Freeform.external(context, intent)
+                }
+                FreeformRules.ENTER, FreeformRules.DONE -> {
+                    if (Build.VERSION.SDK_INT >= 34 && sentFromPackage != C.QQ_PKG) return
+                    val session = Freeform.receipt(context, intent)
+                    if (isOrderedBroadcast && session > 0) resultData = session.toString()
+                }
                 HarvestNotifier.ACTION_SYNC_HARVEST -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
                         sentFromPackage != C.QQ_PKG
@@ -28,7 +37,7 @@ class HarvestAlarmReceiver : BroadcastReceiver() {
                     ) return
                     HarvestNotifier.handleSync(
                         context,
-                        intent.getBooleanExtra(HarvestNotifier.EXTRA_ENABLED, false),
+                        ConfigStore.loadInApp(context).notifyOnHarvest && intent.getBooleanExtra(HarvestNotifier.EXTRA_ENABLED, false),
                         intent.getLongExtra(HarvestNotifier.EXTRA_HARVEST_AT, 0L),
                         intent.getStringExtra(HarvestNotifier.EXTRA_REASON).orEmpty().take(160),
                         intent.getLongExtra(HarvestNotifier.EXTRA_FARM_NEXT_AT, 0L),
@@ -46,7 +55,10 @@ class HarvestAlarmReceiver : BroadcastReceiver() {
                 }
                 Intent.ACTION_BOOT_COMPLETED,
                 Intent.ACTION_MY_PACKAGE_REPLACED,
-                AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> HarvestNotifier.rearmIfPending(context)
+                AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> {
+                    HarvestNotifier.rearmIfPending(context)
+                    Freeform.restore(context.applicationContext)
+                }
             }
         } catch (e: RuntimeException) {
             Log.w(C.TAG, "Unable to handle harvest reminder: ${intent.action}", e)

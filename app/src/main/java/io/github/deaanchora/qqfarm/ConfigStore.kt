@@ -85,7 +85,19 @@ object ConfigStore {
             if (!p.contains(FarmConfig.K.ENABLED)) base else FarmConfig.fromPrefs(p).copy(
                 // Older overlays don't contain these keys; honor the module's settings until saved in-game.
                 smartSchedule = p.getBoolean(FarmConfig.K.SMART_SCHEDULE, base.smartSchedule),
-                notifyOnHarvest = p.getBoolean(FarmConfig.K.NOTIFY_ON_HARVEST, base.notifyOnHarvest),
+                // The module switch is the master permission to wake the reminder receiver.
+                notifyOnHarvest = base.notifyOnHarvest && p.getBoolean(FarmConfig.K.NOTIFY_ON_HARVEST, true),
+                freeformOnClick = base.freeformOnClick,
+                freeformAutoLaunch = base.freeformAutoLaunch,
+                freeformWindowStyle = base.freeformWindowStyle,
+                freeformCorner = base.freeformCorner,
+                freeformAutoClose = base.freeformAutoClose,
+                freeformLockPolicy = base.freeformLockPolicy,
+                freeformListenNotifications = base.freeformListenNotifications,
+                freeformListenPackage = base.freeformListenPackage,
+                cloudNotifyEnabled = base.cloudNotifyEnabled,
+                cloudNotifyUrl = base.cloudNotifyUrl,
+                cloudNotifyToken = base.cloudNotifyToken,
                 excludeFromRecents = p.getBoolean(FarmConfig.K.EXCLUDE_FROM_RECENTS, base.excludeFromRecents),
                 autoRefreshUi = p.getBoolean(FarmConfig.K.AUTO_REFRESH_UI, base.autoRefreshUi),
                 ranchPlace = p.getBoolean(FarmConfig.K.RANCH_PLACE, base.ranchPlace),
@@ -102,7 +114,7 @@ object ConfigStore {
         if (context == null) return
         try {
             val edit = openOverlayPrefs(context).edit()
-            cfg.writeTo(edit)
+            cfg.writeTo(edit, includeCloud = false)
             edit.commit()
         } catch (t: Throwable) {
             XposedBridge.log("[${C.TAG}] 保存面板配置失败: ${t.message}")

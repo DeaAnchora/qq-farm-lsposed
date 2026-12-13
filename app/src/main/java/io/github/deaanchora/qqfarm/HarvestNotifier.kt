@@ -162,6 +162,7 @@ object HarvestNotifier {
             putLong(EXTRA_HARVEST_AT, 0L)
         }.apply()
         cancelAlarm(context)
+        Freeform.auto(context, "local:${snap.harvestAt}", null)
     }
 
     private fun alarmIntent(context: Context) = Intent(ACTION_FIRE_HARVEST)
@@ -207,7 +208,7 @@ object HarvestNotifier {
             ensureChannel(context)
             val id = if (isTest) NOTIFY_ID_TEST else NOTIFY_ID_HARVEST
             val tap = PendingIntent.getActivity(
-                context, id, buildFarmLaunchIntent(context), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                context, id, FarmLaunchProxyActivity.intent(context, "local_click"), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val text = "${reason.ifBlank { "作物或牧场产出已就绪" }}，点击直接进入《QQ经典农场》"
             val notification = Notification.Builder(context, CHANNEL_ID)

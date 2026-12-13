@@ -2,15 +2,12 @@ package io.github.deaanchora.qqfarm
 
 import android.Manifest
 import android.app.Activity
-import android.app.ActivityManager
+import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsets
-import android.view.WindowInsetsController
-import android.view.WindowManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -25,7 +22,9 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.text.DateFormat
+import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
 
 /**
  * 模块主界面：配置全部自动化选项并写入 SharedPreferences。
@@ -38,6 +37,12 @@ class MainActivity : Activity() {
     private lateinit var swEnabled: Switch
     private lateinit var swSmartSchedule: Switch
     private lateinit var swNotifyOnHarvest: Switch
+    private lateinit var swCloudNotifyEnabled: Switch
+    private lateinit var etCloudNotifyUrl: EditText
+    private lateinit var etCloudNotifyToken: EditText
+    private lateinit var tvCloudSchedule: TextView
+    private lateinit var btnRefreshCloudSchedule: Button
+    private lateinit var btnTestCloudNotify: Button
     private lateinit var swExcludeFromRecents: Switch
     private lateinit var swAutoRefreshUi: Switch
     private lateinit var tvInterval: TextView
@@ -75,6 +80,9 @@ class MainActivity : Activity() {
     }
 
     private val strategyKeys = arrayOf("bag", "buy", "fixed")
+    private var cloudSchedule: CloudNotifyClient.CloudScheduleStatus? = null
+    private var cloudScheduleLoading = false
+    private var cloudScheduleRequestId = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,22 +99,34 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        syncComponents(ConfigStore.loadInApp(this))
+        updateWindowStatus()
+        if (!checkingRoot) {
+            checkingRoot = true
+            kotlin.concurrent.thread(name = "farm-root-check") {
+                val granted = WindowLauncher.hasRootAccess()
+                runOnUiThread {
+                    checkingRoot = false
+                    if (!isFinishing && !isDestroyed) {
+                        rootAccess = granted
+                        updateWindowStatus()
+                    }
+                }
+            }
+        }
+        Freeform.restore(applicationContext)
         try {
             HarvestNotifier.rearmIfPending(this)
         } catch (e: RuntimeException) {
             Log.w(C.TAG, "Unable to restore harvest reminder", e)
         }
-        applyExcludeFromRecents(ConfigStore.loadInApp(this).excludeFromRecents)
-        updateStatusCard()
-    }
-
-    private fun applyExcludeFromRecents(exclude: Boolean) {
-        try {
-            getSystemService(ActivityManager::class.java)?.appTasks?.forEach { task ->
-                task.setExcludeFromRecents(exclude)
-            }
-        } catch (e: RuntimeException) {
-            Log.w(C.TAG, "Unable to update recent tasks", e)
+        val cfg = ConfigStore.loadInApp(this)
+        applyExcludeFromRecents(cfg.excludeFromRecents)
+        if (cfg.cloudNotifyEnabled) {
+            refreshCloudSchedule(cfg.cloudNotifyUrl, cfg.cloudNotifyToken)
+        } else {
+            clearCloudScheduleState()
+            updateStatusCard()
         }
     }
 
@@ -129,6 +149,12 @@ class MainActivity : Activity() {
         swEnabled = findViewById(R.id.swEnabled)
         swSmartSchedule = findViewById(R.id.swSmartSchedule)
         swNotifyOnHarvest = findViewById(R.id.swNotifyOnHarvest)
+        swCloudNotifyEnabled = findViewById(R.id.swCloudNotifyEnabled)
+        etCloudNotifyUrl = findViewById(R.id.etCloudNotifyUrl)
+        etCloudNotifyToken = findViewById(R.id.etCloudNotifyToken)
+        tvCloudSchedule = findViewById(R.id.tvCloudSchedule)
+        btnRefreshCloudSchedule = findViewById(R.id.btnRefreshCloudSchedule)
+        btnTestCloudNotify = findViewById(R.id.btnTestCloudNotify)
         swExcludeFromRecents = findViewById(R.id.swExcludeFromRecents)
         swAutoRefreshUi = findViewById(R.id.swAutoRefreshUi)
         tvInterval = findViewById(R.id.tvInterval)
@@ -156,8 +182,15 @@ class MainActivity : Activity() {
         btnReset = findViewById(R.id.btnReset)
         tvFooter = findViewById(R.id.tvFooter)
 
-        val entries = resources.getStringArray(R.array.plant_strategy_entries)
-        spStrategy.adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, entries) {
+        bindSpinner(spStrategy, R.array.plant_strategy_entries)
+        bindSpinner(findViewById(R.id.ff_style), R.array.ff_style_entries)
+        bindSpinner(findViewById(R.id.ff_corner), R.array.ff_corner_entries)
+        bindSpinner(findViewById(R.id.ff_lock), R.array.ff_lock_entries)
+    }
+
+    private fun bindSpinner(spinner: Spinner, array: Int) {
+        val entries = resources.getStringArray(array)
+        spinner.adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, entries) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
                 strategyLabel(position, convertView, false)
 
@@ -176,84 +209,11 @@ class MainActivity : Activity() {
         }
     }
 
-    @Suppress("DEPRECATION") // Explicit system bar colours and legacy edge-to-edge APIs.
     private fun styleSettings() {
         val root = findViewById<FrameLayout>(R.id.settingsRoot)
-        root.background = AmbientBackdropDrawable(palette)
-        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
-            WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-        window.statusBarColor = Color.TRANSPARENT
-        window.navigationBarColor = Color.TRANSPARENT
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.navigationBarDividerColor = Color.TRANSPARENT
-            window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            root.isForceDarkAllowed = false
-            window.isStatusBarContrastEnforced = false
-            window.isNavigationBarContrastEnforced = false
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false)
-            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            window.insetsController?.setSystemBarsAppearance(if (palette.dark) 0 else mask, mask)
-        } else {
-            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                (if (palette.dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
-        }
+        stylePorcelainScroll(palette, root, findViewById<ScrollView>(R.id.settingsScroll), findViewById(R.id.settingsContent))
 
-        val scroll = findViewById<ScrollView>(R.id.settingsScroll)
-        val content = findViewById<View>(R.id.settingsContent)
-        val glow = ChampagneGlowScrollbarView(this, palette, fullBleed = true)
-        root.addView(glow, glow.overlayLayoutParams())
-        glow.attachTo(scroll)
-
-        // Keep the backdrop and scroll viewport full bleed; only inset the scrollable content.
-        val baseLeft = content.paddingLeft
-        val baseTop = content.paddingTop
-        val baseRight = content.paddingRight
-        val baseBottom = content.paddingBottom
-        fun applySafePadding(left: Int, top: Int, right: Int, bottom: Int) {
-            content.setPadding(baseLeft + left, baseTop + top, baseRight + right, baseBottom + bottom)
-            glow.setRailInsets(top, bottom, right)
-        }
-        root.setOnApplyWindowInsetsListener { _, insets ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                val ime = insets.getInsets(WindowInsets.Type.ime())
-                applySafePadding(sys.left, sys.top, sys.right, maxOf(sys.bottom, ime.bottom))
-            } else {
-                // Legacy adjustResize reports keyboard occlusion in the system-window bottom inset.
-                val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) insets.displayCutout else null
-                applySafePadding(
-                    maxOf(insets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0),
-                    maxOf(insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0),
-                    maxOf(insets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0),
-                    maxOf(insets.systemWindowInsetBottom, cutout?.safeInsetBottom ?: 0)
-                )
-            }
-            insets
-        }
-        root.requestApplyInsets()
-
-        fun decorate(view: View) {
-            when (view.tag) {
-                "heroCard", "glassCard" -> {
-                    val padding = intArrayOf(view.paddingStart, view.paddingTop, view.paddingEnd, view.paddingBottom)
-                    val hero = view.tag == "heroCard"
-                    view.background = GlassCardDrawable(palette, if (hero) 22 else 18)
-                    view.setPaddingRelative(padding[0], padding[1], padding[2], padding[3])
-                }
-                "primary" -> (view as TextView).setTextColor(palette.textPrimary)
-                "secondary" -> (view as TextView).setTextColor(palette.textSecondary)
-                "tertiary" -> (view as TextView).setTextColor(palette.textTertiary)
-                "divider" -> view.setBackgroundColor(palette.divider)
-            }
+        root.decoratePorcelain(palette) { view ->
             when (view) {
                 is Switch -> {
                     view.setTextColor(palette.textPrimary)
@@ -274,24 +234,12 @@ class MainActivity : Activity() {
                 }
                 is Button -> {
                     val primary = view.id == R.id.btnOpenFarm || view.id == R.id.btnSave
-                    view.backgroundTintList = null
-                    view.background = if (primary) PrimaryButtonDrawable(palette, 14) else GlassButtonDrawable(palette, 14)
-                    view.stateListAnimator = null
-                    view.letterSpacing = 0f
-                    view.setPadding(palette.dp(6), 0, palette.dp(6), 0)
-                    view.setTextColor(if (primary) palette.onPrimary else palette.accentInk)
+                    view.stylePorcelainButton(palette, primary = primary, pill = view.id == R.id.btnAbout)
                 }
             }
-            if (view is ViewGroup) for (i in 0 until view.childCount) decorate(view.getChildAt(i))
         }
-        decorate(root)
 
-        findViewById<TextView>(R.id.versionBadge).apply {
-            text = "v${BuildConfig.VERSION_NAME}"
-            background = PillDrawable(palette, palette.accentSoft, palette.roseBorder)
-            setTextColor(palette.accentInk)
-            setPaddingRelative(palette.dp(10), palette.dp(4), palette.dp(10), palette.dp(4))
-        }
+        findViewById<TextView>(R.id.versionBadge).stylePorcelainVersionBadge(palette)
         statusText.setPaddingRelative(palette.dp(12), palette.dp(5), palette.dp(12), palette.dp(5))
         sbInterval.apply {
             progressTintList = null
@@ -303,7 +251,12 @@ class MainActivity : Activity() {
             splitTrack = false
             setPaddingRelative(palette.dp(10), 0, palette.dp(10), 0)
         }
-        spStrategy.apply {
+        listOf(spStrategy, findViewById<Spinner>(R.id.ff_style), findViewById<Spinner>(R.id.ff_corner),
+            findViewById<Spinner>(R.id.ff_lock)).forEach { styleSpinner(it) }
+    }
+
+    private fun styleSpinner(spinner: Spinner) {
+        spinner.apply {
             backgroundTintList = null
             val field = InputBoxDrawable(palette, 11)
             background = object : android.graphics.drawable.LayerDrawable(arrayOf<Drawable>(field)) {
@@ -327,7 +280,65 @@ class MainActivity : Activity() {
         }
     }
 
+    private val styles = listOf("mini", "pin", "normal")
+    private val corners = listOf(2, 1, 4, 3)
+    private val policies = listOf("defer_unlock", "skip", "always")
+    private val listenerComponent get() = ComponentName(this, HarvestNotificationListenerService::class.java)
+
+    private fun syncComponents(cfg: FarmConfig) {
+        fun change(name: ComponentName, state: Int) {
+            if (packageManager.getComponentEnabledSetting(name) != state) {
+                packageManager.setComponentEnabledSetting(name, state, PackageManager.DONT_KILL_APP)
+            }
+        }
+        change(ComponentName(this, HarvestAlarmReceiver::class.java), PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+        change(listenerComponent, if (cfg.freeformListenNotifications) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            else PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+    }
+
+    private var checkingRoot = false
+    private var rootAccess: Boolean? = null
+
+    private fun updateWindowStatus() {
+        val listen = findViewById<Switch>(R.id.ff_listen).isChecked
+        val granted = if (Build.VERSION.SDK_INT >= 27) {
+            getSystemService(android.app.NotificationManager::class.java).isNotificationListenerAccessGranted(listenerComponent)
+        } else {
+            android.provider.Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
+                .orEmpty().split(':').any { ComponentName.unflattenFromString(it) == listenerComponent }
+        }
+        findViewById<TextView>(R.id.ff_status).text = buildString {
+            val hyper = WindowLauncher.isHyperOsOrMiui()
+            append(getString(when {
+                !hyper -> R.string.ff_no
+                rootAccess == true -> R.string.ff_root_ready
+                rootAccess == false -> R.string.ff_root_missing
+                else -> R.string.ff_yes
+            }))
+            if (!hyper && rootAccess == true) append(getString(R.string.ff_other_root))
+            if (listen) append("\n" + getString(if (granted) R.string.ff_granted else R.string.ff_denied))
+        }
+    }
+
     private fun setupListeners() {
+        findViewById<Switch>(R.id.ff_listen).setOnCheckedChangeListener { _, _ -> updateWindowStatus() }
+        findViewById<Button>(R.id.ff_test).setOnClickListener {
+            startActivity(FarmLaunchProxyActivity.intent(this, "main_test").putExtra("extra_force_freeform", true))
+        }
+        findViewById<Button>(R.id.ff_settings).setOnClickListener {
+            if (findViewById<Switch>(R.id.ff_listen).isChecked) {
+                val cfg = ConfigStore.loadInApp(this).copy(freeformListenNotifications = true,
+                    freeformListenPackage = findViewById<EditText>(R.id.ff_pkg).text.toString().trim())
+                ConfigStore.saveFromApp(this, cfg)
+                syncComponents(cfg)
+            }
+            runCatching { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                .onFailure { Toast.makeText(this, R.string.ff_missing, Toast.LENGTH_SHORT).show() }
+        }
+        findViewById<Button>(R.id.btnAbout).setOnClickListener {
+            startActivity(Intent(this, AboutActivity::class.java))
+        }
+
         sbInterval.max = 57 // 3..60
         sbInterval.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -350,6 +361,7 @@ class MainActivity : Activity() {
         }
         findViewById<Button>(R.id.btnOpenFarm).setOnClickListener {
             try {
+                Freeform.cancelSession(this)
                 val launch = HarvestNotifier.buildFarmLaunchIntent(this)
                 startActivity(launch)
                 if (launch.component?.packageName == packageName) {
@@ -365,27 +377,162 @@ class MainActivity : Activity() {
             applyExcludeFromRecents(checked)
         }
 
+        btnRefreshCloudSchedule.setOnClickListener {
+            refreshCloudSchedule(
+                etCloudNotifyUrl.text.toString(),
+                etCloudNotifyToken.text.toString().trim(),
+                showToast = true
+            )
+        }
+        btnTestCloudNotify.setOnClickListener { testCloudNotify() }
+
         btnSave.setOnClickListener {
             val cfg = collectConfig()
             if (cfg == null) {
                 Toast.makeText(this, "请检查填写的数字项", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            ConfigStore.saveFromApp(this, cfg)
+            saveConfig(cfg)
             applyExcludeFromRecents(cfg.excludeFromRecents)
-            if (!cfg.notifyOnHarvest) HarvestNotifier.handleSync(this, false, 0L, "", 0L, 0L)
             Toast.makeText(this, "已保存。请强制停止 QQ 后重新打开《QQ经典农场》", Toast.LENGTH_LONG).show()
-            updateStatusCard()
+            if (cfg.cloudNotifyEnabled) {
+                refreshCloudSchedule(cfg.cloudNotifyUrl, cfg.cloudNotifyToken)
+            } else {
+                clearCloudScheduleState()
+                updateStatusCard()
+            }
         }
 
         btnReset.setOnClickListener {
             val cfg = FarmConfig()
-            ConfigStore.saveFromApp(this, cfg)
+            saveConfig(cfg)
             loadConfig(cfg)
             applyExcludeFromRecents(cfg.excludeFromRecents)
+            clearCloudScheduleState()
             updateStatusCard()
             Toast.makeText(this, "已恢复默认设置", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun saveConfig(cfg: FarmConfig) {
+        val previous = ConfigStore.loadInApp(this)
+        ConfigStore.saveFromApp(this, cfg)
+        if (!cfg.notifyOnHarvest) HarvestNotifier.handleSync(this, false, 0L, "", 0L, 0L)
+        syncComponents(cfg)
+        Freeform.restore(applicationContext)
+        if (!cfg.cloudNotifyEnabled && previous.cloudNotifyEnabled) {
+            CloudNotifyClient.cancelSavedPlan(previous.cloudNotifyUrl, previous.cloudNotifyToken)
+        }
+    }
+
+    private fun testCloudNotify() {
+        val url = etCloudNotifyUrl.text.toString()
+        val token = etCloudNotifyToken.text.toString().trim()
+        if (url.isBlank() || token.isBlank()) {
+            Toast.makeText(this, R.string.cloud_notify_missing, Toast.LENGTH_SHORT).show()
+            return
+        }
+        btnTestCloudNotify.isEnabled = false
+        CloudNotifyClient.sendTestAsync(url, token) { result ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    btnTestCloudNotify.isEnabled = true
+                    val message = if (result.success) getString(R.string.cloud_notify_test_success)
+                        else getString(R.string.cloud_notify_test_failed, result.reason)
+                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                    if (result.success) refreshCloudSchedule(url, token)
+                }
+            }
+        }
+    }
+
+    private fun clearCloudScheduleState() {
+        cloudScheduleRequestId++
+        cloudSchedule = null
+        cloudScheduleLoading = false
+        btnRefreshCloudSchedule.isEnabled = true
+    }
+
+    private fun refreshCloudSchedule(url: String, token: String, showToast: Boolean = false) {
+        if (url.isBlank() || token.isBlank()) {
+            clearCloudScheduleState()
+            updateStatusCard()
+            if (showToast) {
+                Toast.makeText(this, R.string.cloud_notify_missing, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val requestId = ++cloudScheduleRequestId
+        cloudScheduleLoading = true
+        btnRefreshCloudSchedule.isEnabled = false
+        updateStatusCard()
+        CloudNotifyClient.fetchScheduleAsync(url, token) { result ->
+            runOnUiThread {
+                if (isFinishing || isDestroyed || requestId != cloudScheduleRequestId) return@runOnUiThread
+                cloudScheduleLoading = false
+                cloudSchedule = result
+                btnRefreshCloudSchedule.isEnabled = true
+                updateStatusCard()
+                if (showToast) {
+                    val message = if (result.success) getString(R.string.cloud_notify_refresh_success)
+                        else getString(R.string.cloud_notify_refresh_failed, result.error)
+                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun formatCloudMonthDayTime(epochMs: Long): String =
+        SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(epochMs))
+
+    private fun formatCloudHourMinute(epochMs: Long): String =
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(epochMs))
+
+    private fun formatCloudScheduleLines(status: CloudNotifyClient.CloudScheduleStatus): String {
+        if (!status.success) return getString(R.string.cloud_notify_schedule_failed, status.error)
+        return buildString {
+            if (status.scheduled) {
+                val displayAt = status.alarmAt.takeIf { it > 0L } ?: status.harvestAt
+                append("云端预定：")
+                append(formatCloudMonthDayTime(displayAt))
+                if (status.reason.isNotBlank()) append("（${status.reason}）")
+                val details = mutableListOf<String>()
+                if (status.farmNextAt > 0L) details += "农场 ${formatCloudMonthDayTime(status.farmNextAt)}"
+                if (status.ranchNextAt > 0L) details += "牧场 ${formatCloudMonthDayTime(status.ranchNextAt)}"
+                if (status.updatedAt > 0L) details += "同步于 ${formatCloudHourMinute(status.updatedAt)}"
+                if (details.isNotEmpty()) {
+                    append('\n')
+                    append(details.joinToString(" · "))
+                }
+            } else {
+                append(getString(R.string.cloud_notify_schedule_none))
+                if (status.lastNotifiedAt > 0L) {
+                    append("\n上次推送：")
+                    append(formatCloudMonthDayTime(status.lastNotifiedAt))
+                }
+            }
+        }
+    }
+
+    private fun formatCloudStatusText(cfg: FarmConfig, allowUnsavedResult: Boolean): String {
+        val cached = cloudSchedule
+        if (!cfg.cloudNotifyEnabled) {
+            if (allowUnsavedResult) {
+                if (cloudScheduleLoading && cached == null) return getString(R.string.cloud_notify_status_loading)
+                if (cached != null) return formatCloudScheduleLines(cached)
+            }
+            return getString(R.string.cloud_notify_status_off)
+        }
+        if (cfg.cloudNotifyUrl.isBlank() || cfg.cloudNotifyToken.isBlank()) {
+            if (allowUnsavedResult) {
+                if (cloudScheduleLoading && cached == null) return getString(R.string.cloud_notify_status_loading)
+                if (cached != null) return formatCloudScheduleLines(cached)
+            }
+            return getString(R.string.cloud_notify_status_incomplete)
+        }
+        if (cloudScheduleLoading && cached == null) return getString(R.string.cloud_notify_status_loading)
+        if (cached == null) return getString(R.string.cloud_notify_status_on)
+        return formatCloudScheduleLines(cached)
     }
 
     private fun postTestNotification() {
@@ -405,6 +552,17 @@ class MainActivity : Activity() {
         swEnabled.isChecked = cfg.enabled
         swSmartSchedule.isChecked = cfg.smartSchedule
         swNotifyOnHarvest.isChecked = cfg.notifyOnHarvest
+        findViewById<Switch>(R.id.ff_click).isChecked = cfg.freeformOnClick
+        findViewById<Switch>(R.id.ff_auto).isChecked = cfg.freeformAutoLaunch
+        findViewById<Switch>(R.id.ff_close).isChecked = cfg.freeformAutoClose
+        findViewById<Switch>(R.id.ff_listen).isChecked = cfg.freeformListenNotifications
+        findViewById<Spinner>(R.id.ff_style).setSelection(styles.indexOf(cfg.freeformWindowStyle).coerceAtLeast(0))
+        findViewById<Spinner>(R.id.ff_corner).setSelection(corners.indexOf(cfg.freeformCorner).coerceAtLeast(0))
+        findViewById<Spinner>(R.id.ff_lock).setSelection(policies.indexOf(cfg.freeformLockPolicy).coerceAtLeast(0))
+        findViewById<EditText>(R.id.ff_pkg).setText(cfg.freeformListenPackage)
+        swCloudNotifyEnabled.isChecked = cfg.cloudNotifyEnabled
+        etCloudNotifyUrl.setText(cfg.cloudNotifyUrl)
+        etCloudNotifyToken.setText(cfg.cloudNotifyToken)
         swExcludeFromRecents.isChecked = cfg.excludeFromRecents
         swAutoRefreshUi.isChecked = cfg.autoRefreshUi
         val interval = cfg.intervalMin.coerceIn(3, 60)
@@ -447,6 +605,17 @@ class MainActivity : Activity() {
             enabled = swEnabled.isChecked,
             smartSchedule = swSmartSchedule.isChecked,
             notifyOnHarvest = swNotifyOnHarvest.isChecked,
+            freeformOnClick = findViewById<Switch>(R.id.ff_click).isChecked,
+            freeformAutoLaunch = findViewById<Switch>(R.id.ff_auto).isChecked,
+            freeformAutoClose = findViewById<Switch>(R.id.ff_close).isChecked,
+            freeformListenNotifications = findViewById<Switch>(R.id.ff_listen).isChecked,
+            freeformWindowStyle = styles[findViewById<Spinner>(R.id.ff_style).selectedItemPosition],
+            freeformCorner = corners[findViewById<Spinner>(R.id.ff_corner).selectedItemPosition],
+            freeformLockPolicy = policies[findViewById<Spinner>(R.id.ff_lock).selectedItemPosition],
+            freeformListenPackage = findViewById<EditText>(R.id.ff_pkg).text.toString().trim(),
+            cloudNotifyEnabled = swCloudNotifyEnabled.isChecked,
+            cloudNotifyUrl = etCloudNotifyUrl.text.toString(),
+            cloudNotifyToken = etCloudNotifyToken.text.toString().trim(),
             excludeFromRecents = swExcludeFromRecents.isChecked,
             autoRefreshUi = swAutoRefreshUi.isChecked,
             intervalMin = (sbInterval.progress + 3).coerceIn(3, 60),
@@ -476,6 +645,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateStatusCard() {
+        val cfg = ConfigStore.loadInApp(this)
         val snap = HarvestNotifier.readSnapshot(this)
         val permission = if (HarvestNotifier.hasNotificationPermission(this)) "允许" else "未授权或已关闭"
         val exact = if (HarvestNotifier.canScheduleExactAlarm(this)) "允许" else "未授权（提醒可能延迟）"
@@ -497,8 +667,11 @@ class MainActivity : Activity() {
             append("② 保存配置后强停 QQ 再重新打开；\n")
             append("③ 进入《QQ经典农场》后左上角出现悬浮球即代表生效。\n")
             append("提示：游戏内悬浮面板也可即时修改开关。\n\n")
-            append(getString(R.string.harvest_notify_status, if (snap.enabled) "开启" else "关闭", permission, exact, next))
+            append(getString(R.string.harvest_notify_status, if (cfg.notifyOnHarvest && snap.enabled) "开启" else "关闭", permission, exact, next))
+            append('\n')
+            append(formatCloudStatusText(cfg, allowUnsavedResult = false))
         }
+        tvCloudSchedule.text = formatCloudStatusText(cfg, allowUnsavedResult = true)
         tvFooter.text = "当前配置仅作用于你自己的农牧场（不收/不偷好友资源）。"
     }
 }

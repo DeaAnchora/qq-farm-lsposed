@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
@@ -15,6 +16,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
         android:theme="@style/AppTheme">
 
         <!-- ===== LSPosed / Xposed 模块声明 ===== -->
@@ -44,10 +46,32 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".AboutActivity"
+            android:exported="false"
+            android:label="@string/about_title" />
+        <activity android:name=".FarmLaunchProxyActivity" android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true" android:taskAffinity="">
+            <intent-filter>
+                <action android:name="io.github.deaanchora.qqfarm.ACTION_OPEN_FARM_FREEFORM" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <receiver android:name=".WindowWorkReceiver" android:exported="false" />
+        <service android:name=".HarvestNotificationListenerService" android:enabled="false"
+            android:exported="true" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <receiver
             android:name=".HarvestAlarmReceiver"
             android:exported="true">
             <intent-filter>
+                <action android:name="io.github.deaanchora.qqfarm.ACTION_EXTERNAL_HARVEST_NOTIFY" />
+                <action android:name="io.github.deaanchora.qqfarm.ACTION_FARM_ENTERED" />
+                <action android:name="io.github.deaanchora.qqfarm.ACTION_FARM_CYCLE_DONE" />
                 <action android:name="io.github.deaanchora.qqfarm.ACTION_SYNC_HARVEST" />
                 <action android:name="io.github.deaanchora.qqfarm.ACTION_FIRE_HARVEST" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
