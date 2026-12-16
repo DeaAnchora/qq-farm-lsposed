@@ -47,6 +47,8 @@ data class FarmConfig(
     var mallDailyFree: Boolean = true,
     var dailyShare: Boolean = true,
     var mysteryShop: Boolean = true,
+    var claimMail: Boolean = true,
+    var friendSteal: Boolean = false,
     // 风控
     var delayMin: Int = 800,
     var delayMax: Int = 1800,
@@ -87,6 +89,8 @@ data class FarmConfig(
         welfare.put("mallDailyFree", mallDailyFree)
         welfare.put("dailyShare", dailyShare)
         welfare.put("mysteryShop", mysteryShop)
+        welfare.put("claimMail", claimMail)
+        root.put("friend", JSONObject().put("steal", friendSteal))
         root.put("welfare", welfare)
 
         root.put("plantStrategy", plantStrategy)
@@ -152,15 +156,18 @@ data class FarmConfig(
         edit.putBoolean(K.MALL_DAILY_FREE, mallDailyFree)
         edit.putBoolean(K.DAILY_SHARE, dailyShare)
         edit.putBoolean(K.MYSTERY_SHOP, mysteryShop)
+        edit.putBoolean(K.CLAIM_MAIL, claimMail)
+        edit.putBoolean(K.FRIEND_STEAL, friendSteal)
         edit.putInt(K.DELAY_MIN, delayMin)
         edit.putInt(K.DELAY_MAX, delayMax)
         edit.putInt(K.ERROR_THRESHOLD, errorThreshold)
         edit.putInt(K.MAX_STROKES, maxStrokes)
         edit.putInt(K.ADD_FEED, addFeedCount)
-        edit.apply()
     }
 
     object K {
+        const val CONFIG_UPDATED_AT = "config_updated_at"
+        const val OVERLAY_UPDATED_AT = "overlay_updated_at"
         const val ENABLED = "enabled"
         const val INTERVAL = "interval_min"
         const val SMART_SCHEDULE = "smart_schedule"
@@ -196,6 +203,8 @@ data class FarmConfig(
         const val MALL_DAILY_FREE = "welfare_mall_daily_free"
         const val DAILY_SHARE = "welfare_daily_share"
         const val MYSTERY_SHOP = "welfare_mystery_shop"
+        const val CLAIM_MAIL = "welfare_claim_mail"
+        const val FRIEND_STEAL = "friend_steal"
         const val DELAY_MIN = "delay_min"
         const val DELAY_MAX = "delay_max"
         const val ERROR_THRESHOLD = "error_threshold"
@@ -242,6 +251,8 @@ data class FarmConfig(
                 mallDailyFree = p.getBoolean(K.MALL_DAILY_FREE, d.mallDailyFree),
                 dailyShare = p.getBoolean(K.DAILY_SHARE, d.dailyShare),
                 mysteryShop = p.getBoolean(K.MYSTERY_SHOP, d.mysteryShop),
+                claimMail = p.getBoolean(K.CLAIM_MAIL, d.claimMail),
+                friendSteal = p.getBoolean(K.FRIEND_STEAL, d.friendSteal),
                 delayMin = p.getInt(K.DELAY_MIN, d.delayMin).coerceIn(0, 20000),
                 delayMax = p.getInt(K.DELAY_MAX, d.delayMax).coerceIn(0, 20000),
                 errorThreshold = p.getInt(K.ERROR_THRESHOLD, d.errorThreshold).coerceIn(1, 50),

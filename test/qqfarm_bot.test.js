@@ -811,13 +811,13 @@ test('农场每日任务：只领 task_type=2 且已完成的奖励 + 活跃度�
     assert.deepStrictEqual(PBQ.ints(daily[0].m, 2), [1], '仅领取已达成的 point_id=1（status=1）');
 });
 
-test('牧场：收获动物/货架 + 清扫 + 抚摸 + 喂食 + 添草', async () => {
+test('牧场：收获动物/货架 + 清扫 + 喂食 + 添草', async () => {
     const server = makeServer();
     const env = bootFarm(server);
     defineAndRun({ system: env.sandbox.System }, 'chunks:///_virtual/GlobalData.ts', (exportFn) => {
         exportFn('GlobalData', { selfModel: { gid: HOST_GID } });
     });
-    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0, maxStrokes: 1 });
+    env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0 });
     await env.api.runOnce('test');
 
     const detail = findCalls(server.calls, 'GetRanchDetail');
@@ -842,13 +842,9 @@ test('牧场：收获动物/货架 + 清扫 + 抚摸 + 喂食 + 添草', async (
     assert.deepStrictEqual(PBQ.ints(clean[0].m, 2), [9001]);
     assert.strictEqual(clean[0].service, 'gamepb.animalpb.RanchService');
 
-    const stroke = findCalls(server.calls, 'StrokeAnimal');
-    assert.strictEqual(stroke.length, 1);
-    assert.strictEqual(PBQ.num(stroke[0].m, 1), HOST_GID);
-    const target = PBQ.sub(stroke[0].m, 2);
-    assert.strictEqual(PBQ.num(target, 1), 9001);
-    assert.strictEqual(PBQ.num(target, 2), 7004, '只抚摸可抚摸且本账号未抚摸的动物');
-    assert.strictEqual(stroke[0].service, 'gamepb.animalpb.RanchService');
+    assert.strictEqual(findCalls(server.calls, 'StrokeAnimal').length, 0);
+    assert.strictEqual(env.api.getDiagnostics().consecutiveErrors, 0);
+    assert.strictEqual(env.api.getDiagnostics().tripped, false);
 
     const feed = findCalls(server.calls, 'FeedAnimal');
     assert.strictEqual(feed.length, 1);
@@ -896,7 +892,7 @@ test('牧场收获：动物和货架只发送各自有产物的棚舍且棚舍�
     assert.strictEqual(summary.ranchHarvested, 4);
 });
 
-test('牧场抚摸：缺少 GID 安全跳过，GlobalData 模型迟到后可抚摸合格动物', async () => {
+test('牧场：GID 缺失或迟到时均只清扫，不对自家 strokable 动物调用 StrokeAnimal', async () => {
     const server = makeServer();
     const env = bootFarm(server);
     const globalData = { selfModel: null };
@@ -904,21 +900,18 @@ test('牧场抚摸：缺少 GID 安全跳过，GlobalData 模型迟到后可抚�
         exportFn('GlobalData', globalData);
     });
     env.api.updateConfig({ enabled: false, delayMin: 0, delayMax: 0, farm: { enabled: false },
-        ranch: { harvest: false, feed: false, dailyTask: false } });
+        ranch: { place: false, harvest: false, feed: false, dailyTask: false } });
     const withoutGid = await env.api.runOnce('test');
-    assert.strictEqual(withoutGid.ranchStroked, 0);
+    assert.strictEqual(withoutGid.ranchCleaned, 1);
     assert.strictEqual(findCalls(server.calls, 'StrokeAnimal').length, 0);
-    assert.ok(env.logs.some(line => line.includes('未获取到账号 GID，跳过抚摸动物')));
 
     globalData.selfModel = { gid: String(HOST_GID) };
     const withGid = await env.api.runOnce('test');
-    assert.strictEqual(withGid.ranchStroked, 1);
-    const strokes = findCalls(server.calls, 'StrokeAnimal');
-    assert.strictEqual(strokes.length, 1);
-    assert.strictEqual(PBQ.num(strokes[0].m, 1), HOST_GID);
-    const target = PBQ.sub(strokes[0].m, 2);
-    assert.strictEqual(PBQ.num(target, 1), 9001);
-    assert.strictEqual(PBQ.num(target, 2), 7004);
+    assert.strictEqual(withGid.ranchCleaned, 1);
+    assert.strictEqual(findCalls(server.calls, 'CleanAllRanch').length, 2);
+    assert.strictEqual(findCalls(server.calls, 'StrokeAnimal').length, 0);
+    assert.strictEqual(env.api.getDiagnostics().consecutiveErrors, 0);
+    assert.strictEqual(env.api.getDiagnostics().tripped, false);
 });
 
 test('牧场每日任务：global_scene_id=2 且 task_type=5', async () => {
@@ -1076,7 +1069,7 @@ test('配置同步：updateConfig 生效并影响执行分支', async () => {
         enabled: false, delayMin: 0, delayMax: 0,
         farm: { harvest: false, removeDead: false, care: false, plant: false, sell: false, dailyTask: false },
         ranch: { enabled: false, harvest: false, place: false, feed: false, cleanStroke: false, dailyTask: false },
-        welfare: { mallDailyFree: false, dailyShare: false, mysteryShop: false }
+        welfare: { mallDailyFree: false, dailyShare: false, mysteryShop: false, claimMail: false }
     });
     await env.api.runOnce('test');
     assert.strictEqual(server.calls.length, 0, '全部关闭时不应发送任何请求');
@@ -1121,7 +1114,7 @@ test('PB 编解码：请求字节可被独立实现解析（往返一致）', as
 });
 
 // New features use separately constructed protobuf fixtures, not the bot's writer.
-const WELFARE_OFF = { mallDailyFree: false, dailyShare: false, mysteryShop: false };
+const WELFARE_OFF = { mallDailyFree: false, dailyShare: false, mysteryShop: false, claimMail: false };
 const FARM_OFF = { harvest: false, removeDead: false, care: false, plant: false, sell: false, dailyTask: false };
 const RANCH_OFF = { enabled: false, harvest: false, place: false, feed: false, cleanStroke: false, dailyTask: false };
 function scenario(handlers, config = {}, sandboxExtra) {
@@ -2122,6 +2115,217 @@ test('Smart schedule: long JS timers are chunked and do not harvest early', asyn
     await new Promise(setImmediate);
     assert.strictEqual(state.cycleCount, 2);
     assert.strictEqual(findCalls(env.calls, 'Harvest').length, 1);
+});
+
+const MAIL_ONLY = { welfare: { ...WELFARE_OFF, claimMail: true } };
+const FRIEND_ONLY = { friend: { steal: true } };
+const denied108 = () => ({ code: 403, body: EMPTY, message: 'limit' });
+function preview108(id, reward = true, read = false) { return new W().str(1, id).bool(4, read).bool(5, reward); }
+function inbox108() {
+    return new W().msg(1, preview108('a')).msg(1, preview108('b')).msg(1, preview108('none', false))
+        .msg(1, preview108('claimed', true, true)).finish();
+}
+function bagSpy108(env) {
+    const state = env.api.__internals.state;
+    state.itemManager = { ins: { updateItemInfo() {} } };
+    state.gamepb.itempb.BagReply = { decode: () => ({}) };
+}
+
+test('邮件：跨场景去重，仅批量领取有奖邮件，刷新背包且绝不删除', async () => {
+    const env = scenario({ GetEmailList: inbox108, BatchClaimEmail: () => new W().msg(1, buildItem(1, 2)).finish(), Bag: () => bagReply([[1, 2]]) }, MAIL_ONLY);
+    bagSpy108(env);
+    assert.strictEqual((await env.run()).mailClaimed, 2);
+    await new Promise(setImmediate);
+    assert.deepStrictEqual(findCalls(env.calls, 'GetEmailList').map(({m}) => [PBQ.num(m, 1), PBQ.num(m, 2)]), [[1,1],[2,1],[1,2],[2,2]]);
+    const claims = findCalls(env.calls, 'BatchClaimEmail');
+    assert.strictEqual(claims.length, 1);
+    assert.strictEqual(claims[0].service, 'gamepb.emailpb.EmailService');
+    assert.deepStrictEqual(claims[0].m[2].map(e => Buffer.from(e.v).toString()), ['a','b']);
+    assert.strictEqual(findCalls(env.calls, 'Bag').length, 1);
+    assert.ok(!env.calls.some(c => /Delete|^ClaimEmail$/.test(c.method)));
+});
+
+test('邮件：批量部分成功或拒单只重试待领取原始 ID，单封拒单不熔断', async () => {
+    for (const fail of [false, true]) {
+        const env = scenario({
+            GetEmailList: ({m}) => PBQ.num(m, 1) === 2 && PBQ.num(m, 2) === 2 ? inbox108() : EMPTY,
+            BatchClaimEmail: () => fail ? denied108() : new W().msg(1, buildItem(1,1)).str(2,'b').str(2,'foreign').finish(),
+            ClaimEmail: ({m}) => PBQ.str(m, 2) === 'b' ? denied108() : new W().msg(1, buildItem(1,1)).finish()
+        }, MAIL_ONLY);
+        assert.strictEqual((await env.run()).mailClaimed, 1);
+        const calls = findCalls(env.calls, 'ClaimEmail');
+        assert.deepStrictEqual(calls.map(c => PBQ.str(c.m, 2)), fail ? ['a','b'] : ['b']);
+        assert.ok(calls.every(c => PBQ.num(c.m,1) === 2 && PBQ.num(c.m,3) === 2));
+        assert.strictEqual(env.api.__internals.state.tripped, false);
+    }
+});
+
+test('邮件：只有已读带奖邮件时不批领、不单领、不删除', async () => {
+    const env = scenario({ GetEmailList: () => new W().msg(1, preview108('old', true, true)).finish() }, MAIL_ONLY);
+    assert.strictEqual((await env.run()).mailClaimed, 0);
+    assert.deepStrictEqual(env.calls.map(c => c.method), Array(4).fill('GetEmailList'));
+});
+
+test('邮件：无奖或查询失败不领取、不熔断', async () => {
+    const env = scenario({ GetEmailList: ({m}) => PBQ.num(m,1) === 1 ? denied108() : new W().msg(1,preview108('x',false)).finish() }, MAIL_ONLY);
+    assert.strictEqual((await env.run()).mailClaimed, 0);
+    assert.deepStrictEqual(env.calls.map(c => c.method), Array(4).fill('GetEmailList'));
+    assert.strictEqual(env.api.__internals.state.tripped, false);
+});
+
+test('好友：默认关闭时零好友与访问请求', async () => {
+    const env = scenario({});
+    const state = env.api.__internals.state;
+    state.hostGid = HOST_GID;
+    assert.strictEqual(state.cfg.friend.steal, false);
+    await env.run();
+    assert.deepStrictEqual(env.calls, []);
+});
+
+function friend108(gid, farm, ranch, banned = false) {
+    return new W().int(1,gid).int(11,3).bool(15,banned).msg(9,new W().int(6,farm)).msg(23,new W().int(4,ranch));
+}
+function friends108() {
+    return new W().msg(1,friend108(HOST_GID,1,1)).msg(1,friend108(OTHER_GID+2,1,1,true))
+        .msg(1,friend108(OTHER_GID+3,0,0)).msg(1,friend108(OTHER_GID,1,0)).msg(1,friend108(OTHER_GID+1,0,1)).finish();
+}
+function enter108() {
+    const land = (id, flag, left, who) => buildLand(id,true,new W().int(1,88).bool(16,flag).int(18,left).int(14,who).finish());
+    return new W().msg(2,land(7,true,1,OTHER_GID)).msg(2,land(8,true,1,HOST_GID))
+        .msg(2,land(9,false,1)).msg(2,land(10,true,0)).finish();
+}
+function detail108() {
+    const ranch = new W().int(1,99).msg(7,new W().int(1,1).int(3,2).bool(5,true))
+        .msg(7,new W().int(1,2).bool(5,true)).msg(7,new W().int(1,3).int(3,1));
+    return new W().msg(1,ranch).finish();
+}
+const friendHandlers108 = {
+    GetAll: friends108, Enter: enter108, Leave: () => EMPTY, EnterHomestead: () => EMPTY,
+    GetRanchDetail: detail108, LeaveHomestead: () => EMPTY,
+    Harvest: () => new W().msg(2,buildItem(5,2)).finish(),
+    StealProduce: () => new W().msg(4,new W().int(1,99).msg(10,buildItem(6,2))).finish()
+};
+
+function qqFriends108(env, plat, cache = []) {
+    const sys = { system: env.sandbox.System };
+    defineAndRun(sys, 'chunks:///_virtual/GlobalData.ts', exp => exp('GlobalData', { selfModel: { gid: HOST_GID, openId: 'me' } }));
+    defineAndRun(sys, 'chunks:///_virtual/FriendManager.ts', exp => exp('FriendManager', { ins: { clientFriendList: cache } }));
+    env.api.__internals.state.oops.plat = plat;
+    env.api.__internals.state.latestRanches = [{ ranchInstId: 123 }];
+}
+
+test('好友：QQ 存储去重排除自己，SyncAll 双场景按字段 1 收取', async () => {
+    const env = scenario({ ...friendHandlers108, SyncAll: friends108, Bag: () => bagReply([[1,2]]) }, FRIEND_ONLY);
+    const ids = Array.from({ length: 1001 }, (_, i) => 'open' + i);
+    qqFriends108(env, { getPlatName: () => 'qq', getFriendStorage: async () =>
+        ['me', '', ...ids, ids[0]].map(openid => ({ openid })) }, [{ openid: 'stale' }]);
+    bagSpy108(env);
+    const summary = await env.run();
+    assert.deepStrictEqual([summary.friendHarvested, summary.friendRanchStolen], [1,1]);
+    assert.strictEqual(findCalls(env.calls, 'GetAll').length, 0);
+    const sync = findCalls(env.calls, 'SyncAll');
+    assert.deepStrictEqual(sync.map(c => PBQ.num(c.m,3)), [1,2]);
+    for (const {service, m} of sync) {
+        assert.strictEqual(service, 'gamepb.friendpb.FriendService');
+        assert.strictEqual(m[1], undefined);
+        assert.deepStrictEqual(m[2].map(e => Buffer.from(e.v).toString()), ids);
+    }
+    assert.deepStrictEqual(findCalls(env.calls,'Harvest').map(c => PBQ.num(c.m,2)), [OTHER_GID]);
+    assert.deepStrictEqual(findCalls(env.calls,'StealProduce').map(c => PBQ.num(c.m,1)), [OTHER_GID+1]);
+});
+
+test('好友：存储失败后用缓存 openid 同步，空列表仍走 QQ SyncAll', async () => {
+    for (const ids of [[], ['cached']]) {
+        const env = scenario({ SyncAll: () => EMPTY }, FRIEND_ONLY);
+        qqFriends108(env, { getPlatName: () => 'qq', getFriendStorage: async () => { throw Error('offline'); } },
+            ['me', ...ids, ...ids].map(openid => ({openid})));
+        await env.run();
+        assert.deepStrictEqual(env.calls.map(c => c.method), ['SyncAll','SyncAll']);
+        for (const {m} of env.calls) assert.deepStrictEqual((m[2] || []).map(e => Buffer.from(e.v).toString()), ids);
+    }
+});
+
+test('好友：QQ 无标识且服务端无列表时只读缓存补齐双场景', async () => {
+    const env = scenario({ ...friendHandlers108, SyncAll: () => EMPTY, Bag: () => bagReply([[1,2]]) }, FRIEND_ONLY);
+    const cache = [{ gid: OTHER_GID, host_type: 3, plant: { steal_plant_num: 1 } },
+        { gid: OTHER_GID+1, host_type: 3, big_farm_status: { steal_lot_count: 1 } }];
+    const before = JSON.stringify(cache);
+    qqFriends108(env, { getPlatName: () => 'qq' }, cache);
+    bagSpy108(env);
+    const summary = await env.run();
+    assert.deepStrictEqual([summary.friendHarvested, summary.friendRanchStolen], [1,1]);
+    assert.strictEqual(JSON.stringify(cache), before);
+    assert.strictEqual(findCalls(env.calls, 'SyncAll').length, 2);
+});
+
+test('好友：非 QQ GetAll 参数错误仅警告不熔断', async () => {
+    const env = scenario({ GetAll: () => ({code: 400, body: EMPTY, message: '请求参数错误'}) }, FRIEND_ONLY);
+    env.api.__internals.state.hostGid = HOST_GID;
+    assert.strictEqual((await env.run()).errors, 0);
+    assert.strictEqual(env.calls[0].method, 'GetAll');
+    assert.strictEqual(env.api.__internals.state.tripped, false);
+});
+
+test('好友：精准过滤并按场景访问，保留自家 GID、土地及到期时间，只刷新背包', async () => {
+    const due = TEST_NOW + 3600000;
+    const env = scenario({ ...friendHandlers108, AllLands: () => growingLand(due), Bag: () => bagReply([[1,2]]) },
+        { ...FRIEND_ONLY, farm: { ...FARM_OFF, harvest: true } }, fakeClock().sandbox);
+    const state = env.api.__internals.state;
+    state.hostGid = HOST_GID;
+    bagSpy108(env);
+    const summary = await env.run();
+    await new Promise(setImmediate);
+    assert.deepStrictEqual([summary.friendHarvested, summary.friendRanchStolen], [1,1]);
+    assert.deepStrictEqual(env.calls.map(c => c.method), ['AllLands','GetAll','Enter','Harvest','Leave','GetAll','EnterHomestead','GetRanchDetail','StealProduce','LeaveHomestead','Bag']);
+    const [,farm,enter,harvest,leave,ranch,home,detail,steal,exit] = env.calls;
+    const nums = (call,...fields) => fields.map(f => PBQ.num(call.m,f));
+    assert.deepStrictEqual([PBQ.num(farm.m,1), PBQ.num(ranch.m,1)], [1,2]);
+    assert.strictEqual(farm.service,'gamepb.friendpb.FriendService');
+    assert.ok([enter,leave,home,exit].every(c => c.service === 'gamepb.visitpb.VisitService'));
+    assert.deepStrictEqual(nums(enter,1,2,3),[OTHER_GID,2,3]);
+    assert.deepStrictEqual(nums(leave,1,2),[OTHER_GID,3]);
+    assert.deepStrictEqual(PBQ.ints(harvest.m,1),[7]);
+    assert.deepStrictEqual(nums(harvest,2,3,4,5),[OTHER_GID,0,3,2]);
+    assert.deepStrictEqual(nums(home,1,2,3),[OTHER_GID+1,2,3]);
+    assert.deepStrictEqual(nums(exit,1,2),[OTHER_GID+1,3]);
+    assert.strictEqual(PBQ.num(detail.m,1),OTHER_GID+1);
+    assert.deepStrictEqual(PBQ.ints(detail.m,2),[]);
+    assert.strictEqual(PBQ.num(steal.m,1),OTHER_GID+1);
+    assert.deepStrictEqual(PBQ.subs(steal.m,2).map(m => [PBQ.num(m,1),PBQ.num(m,2)]),[[99,1]]);
+    assert.strictEqual(state.hostGid,HOST_GID);
+    assert.strictEqual(state.latestLands[0].id,1);
+    assert.strictEqual(state.latestRanches.length,0);
+    assert.strictEqual(state.nextHarvestAt,due);
+});
+
+test('好友：业务拒单仍成对退出、不虚报、不熔断', async () => {
+    for (const overrides of [{ Harvest: denied108, StealProduce: denied108 }, { Enter: denied108, GetRanchDetail: denied108 }]) {
+        const env = scenario({ ...friendHandlers108, ...overrides }, FRIEND_ONLY);
+        const state = env.api.__internals.state;
+        state.hostGid = HOST_GID;
+        const due = state.nextHarvestAt = Date.now() + 60000;
+        const lands = state.latestLands = [{id: 83}];
+        const ranches = state.latestRanches = [{ranchInstId: 123}];
+        const summary = await env.run();
+        assert.strictEqual(state.nextHarvestAt, due);
+        assert.strictEqual(state.latestLands, lands);
+        assert.strictEqual(state.latestRanches, ranches);
+        assert.deepStrictEqual([summary.friendHarvested,summary.friendRanchStolen,summary.errors],[0,0,0]);
+        assert.strictEqual(state.tripped,false);
+        for (const method of ['Leave','LeaveHomestead']) assert.strictEqual(findCalls(env.calls,method).length,1);
+    }
+});
+
+test('好友：农场单轮访问上限及未加载牧场保护', async () => {
+    const reply = new W();
+    for (let i=0;i<25;i++) reply.msg(1,friend108(OTHER_GID+i,1,1));
+    const env = scenario({ GetAll: () => reply.finish(), Enter: () => EMPTY, Leave: () => EMPTY }, FRIEND_ONLY);
+    const state = env.api.__internals.state;
+    state.hostGid = HOST_GID;
+    state.mcboot = { animal: false, services: {} };
+    await env.run();
+    assert.strictEqual(findCalls(env.calls,'GetAll').length,1);
+    assert.strictEqual(findCalls(env.calls,'Leave').length,20);
 });
 
 // ---------------------------------------------------------------------------

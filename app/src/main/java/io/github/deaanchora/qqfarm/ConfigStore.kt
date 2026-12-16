@@ -1,6 +1,7 @@
 package io.github.deaanchora.qqfarm
 
 import android.content.Context
+import io.github.deaanchora.qqfarm.FarmConfig.K
 import android.content.SharedPreferences
 import de.robv.android.xposed.XSharedPreferences
 import de.robv.android.xposed.XposedBridge
@@ -25,17 +26,21 @@ object ConfigStore {
     }
 
     /** 读取模块 App 侧配置（QQ 进程内调用）。 */
-    fun readFromModule(): FarmConfig {
+    fun readFromModule(): FarmConfig = moduleSnapshot().first
+
+    private fun moduleSnapshot(): Pair<FarmConfig, Long> {
         val p = xprefs ?: run {
             initXPrefs()
             xprefs
         }
         return try {
             p?.reload()
-            if (p != null && p.file != null) FarmConfig.fromPrefs(p) else FarmConfig()
+            if (p != null && p.file != null) {
+                FarmConfig.fromPrefs(p) to p.getLong(K.CONFIG_UPDATED_AT, 0L)
+            } else FarmConfig() to 0L
         } catch (t: Throwable) {
             XposedBridge.log("[${C.TAG}] 读取模块配置失败: ${t.message}")
-            FarmConfig()
+            FarmConfig() to 0L
         }
     }
 
@@ -63,6 +68,7 @@ object ConfigStore {
     fun saveFromApp(context: Context, cfg: FarmConfig) {
         val edit = openPrefs(context).edit()
         cfg.writeTo(edit)
+        edit.putLong(K.CONFIG_UPDATED_AT, System.currentTimeMillis())
         edit.commit()
     }
 
@@ -77,44 +83,12 @@ object ConfigStore {
     fun openOverlayPrefs(context: Context): SharedPreferences =
         context.getSharedPreferences(C.OVERLAY_PREFS, Context.MODE_PRIVATE)
 
-    /** QQ 进程内的面板覆盖配置（仅影响本机游戏会话，落盘在 QQ 数据目录）。 */
-    fun readOverlay(context: Context?, base: FarmConfig): FarmConfig {
-        if (context == null) return base
-        return try {
-            val p = openOverlayPrefs(context)
-            if (!p.contains(FarmConfig.K.ENABLED)) base else FarmConfig.fromPrefs(p).copy(
-                // Older overlays don't contain these keys; honor the module's settings until saved in-game.
-                smartSchedule = p.getBoolean(FarmConfig.K.SMART_SCHEDULE, base.smartSchedule),
-                // The module switch is the master permission to wake the reminder receiver.
-                notifyOnHarvest = base.notifyOnHarvest && p.getBoolean(FarmConfig.K.NOTIFY_ON_HARVEST, true),
-                freeformOnClick = base.freeformOnClick,
-                freeformAutoLaunch = base.freeformAutoLaunch,
-                freeformWindowStyle = base.freeformWindowStyle,
-                freeformCorner = base.freeformCorner,
-                freeformAutoClose = base.freeformAutoClose,
-                freeformLockPolicy = base.freeformLockPolicy,
-                freeformListenNotifications = base.freeformListenNotifications,
-                freeformListenPackage = base.freeformListenPackage,
-                cloudNotifyEnabled = base.cloudNotifyEnabled,
-                cloudNotifyUrl = base.cloudNotifyUrl,
-                cloudNotifyToken = base.cloudNotifyToken,
-                excludeFromRecents = p.getBoolean(FarmConfig.K.EXCLUDE_FROM_RECENTS, base.excludeFromRecents),
-                autoRefreshUi = p.getBoolean(FarmConfig.K.AUTO_REFRESH_UI, base.autoRefreshUi),
-                ranchPlace = p.getBoolean(FarmConfig.K.RANCH_PLACE, base.ranchPlace),
-                mallDailyFree = p.getBoolean(FarmConfig.K.MALL_DAILY_FREE, base.mallDailyFree),
-                dailyShare = p.getBoolean(FarmConfig.K.DAILY_SHARE, base.dailyShare),
-                mysteryShop = p.getBoolean(FarmConfig.K.MYSTERY_SHOP, base.mysteryShop)
-            )
-        } catch (t: Throwable) {
-            base
-        }
-    }
-
     fun saveOverlay(context: Context?, cfg: FarmConfig) {
         if (context == null) return
         try {
-            val edit = openOverlayPrefs(context).edit()
-            cfg.writeTo(edit, includeCloud = false)
+            val edit = openOverlayPrefs(context).edit().clear()
+            OverlaySettings.switches(cfg).forEach { (key, value) -> edit.putBoolean(key, value) }
+            edit.putLong(K.OVERLAY_UPDATED_AT, System.currentTimeMillis())
             edit.commit()
         } catch (t: Throwable) {
             XposedBridge.log("[${C.TAG}] 保存面板配置失败: ${t.message}")
@@ -123,7 +97,66 @@ object ConfigStore {
 
     /** 完整解析：模块配置 + 游戏内面板覆盖。 */
     fun resolveForGame(context: Context?): FarmConfig {
-        val module = readFromModule()
-        return readOverlay(context, module)
+        val (base, moduleUpdatedAt) = moduleSnapshot()
+        if (context == null) return base
+        return try {
+            OverlaySettings.merge(base, moduleUpdatedAt, openOverlayPrefs(context).all)
+        } catch (t: Throwable) {
+            base
+        }
+    }
+}
+
+internal object OverlaySettings {
+    fun switches(cfg: FarmConfig): Map<String, Boolean> = mapOf(
+        K.ENABLED to cfg.enabled,
+        K.SMART_SCHEDULE to cfg.smartSchedule,
+        K.NOTIFY_ON_HARVEST to cfg.notifyOnHarvest,
+        K.AUTO_REFRESH_UI to cfg.autoRefreshUi,
+        K.HARVEST to cfg.harvest,
+        K.REMOVE_DEAD to cfg.removeDead,
+        K.CARE to cfg.care,
+        K.PLANT to cfg.plant,
+        K.FARM_TASK to cfg.farmDailyTask,
+        K.RANCH_ENABLED to cfg.ranchEnabled,
+        K.RANCH_HARVEST to cfg.ranchHarvest,
+        K.RANCH_PLACE to cfg.ranchPlace,
+        K.RANCH_FEED to cfg.ranchFeed,
+        K.RANCH_CLEAN to cfg.ranchCleanStroke,
+        K.RANCH_TASK to cfg.ranchDailyTask,
+        K.MALL_DAILY_FREE to cfg.mallDailyFree,
+        K.DAILY_SHARE to cfg.dailyShare,
+        K.MYSTERY_SHOP to cfg.mysteryShop,
+        K.CLAIM_MAIL to cfg.claimMail,
+        K.FRIEND_STEAL to cfg.friendSteal
+    )
+
+    fun merge(base: FarmConfig, moduleUpdatedAt: Long, overlay: Map<String, *>): FarmConfig {
+        val overlayUpdatedAt = overlay[K.OVERLAY_UPDATED_AT] as? Long ?: 0L
+        if (overlay.isEmpty() || moduleUpdatedAt > overlayUpdatedAt) return base
+
+        fun flag(key: String, fallback: Boolean) = overlay[key] as? Boolean ?: fallback
+        return base.copy(
+            enabled = flag(K.ENABLED, base.enabled),
+            smartSchedule = flag(K.SMART_SCHEDULE, base.smartSchedule),
+            notifyOnHarvest = base.notifyOnHarvest && flag(K.NOTIFY_ON_HARVEST, true),
+            autoRefreshUi = flag(K.AUTO_REFRESH_UI, base.autoRefreshUi),
+            harvest = flag(K.HARVEST, base.harvest),
+            removeDead = flag(K.REMOVE_DEAD, base.removeDead),
+            care = flag(K.CARE, base.care),
+            plant = flag(K.PLANT, base.plant),
+            farmDailyTask = flag(K.FARM_TASK, base.farmDailyTask),
+            ranchEnabled = flag(K.RANCH_ENABLED, base.ranchEnabled),
+            ranchHarvest = flag(K.RANCH_HARVEST, base.ranchHarvest),
+            ranchPlace = flag(K.RANCH_PLACE, base.ranchPlace),
+            ranchFeed = flag(K.RANCH_FEED, base.ranchFeed),
+            ranchCleanStroke = flag(K.RANCH_CLEAN, base.ranchCleanStroke),
+            ranchDailyTask = flag(K.RANCH_TASK, base.ranchDailyTask),
+            mallDailyFree = flag(K.MALL_DAILY_FREE, base.mallDailyFree),
+            dailyShare = flag(K.DAILY_SHARE, base.dailyShare),
+            mysteryShop = flag(K.MYSTERY_SHOP, base.mysteryShop),
+            claimMail = flag(K.CLAIM_MAIL, base.claimMail),
+            friendSteal = flag(K.FRIEND_STEAL, base.friendSteal)
+        )
     }
 }

@@ -104,6 +104,8 @@ class GameOverlayController(private val activity: Activity) {
     private lateinit var swFarmTask: ToggleRow
     private lateinit var swRanch: ToggleRow
     private lateinit var swRanchTask: ToggleRow
+    private lateinit var swClaimMail: ToggleRow
+    private lateinit var swFriendSteal: ToggleRow
     private lateinit var swWelfare: ToggleRow
 
     private var panelVisible = false
@@ -324,16 +326,6 @@ class GameOverlayController(private val activity: Activity) {
         panel.addView(panelScroll, FrameLayout.LayoutParams(match, wrap))
         panelBody = vertical().apply { setPadding(dp(12), dp(12), dp(27), dp(12)) }
         panelScroll.addView(panelBody, FrameLayout.LayoutParams(match, wrap))
-        val shimmer = View(activity).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(withAlpha(palette.sakuraGlow, 0), palette.sakuraGlow,
-                    palette.champagneGlow, withAlpha(palette.champagneGlow, 0))
-            ).apply { cornerRadius = dp(2).toFloat() }
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        panelBody.append(shimmer, dp(2))
-
         val header = horizontal()
         val names = vertical().apply {
             append(label("QQ FARM · v${BuildConfig.VERSION_NAME}", 9f, palette.textTertiary, bold = true).apply {
@@ -435,7 +427,7 @@ class GameOverlayController(private val activity: Activity) {
         swFarmTask = addSwitch("农场：每日任务与宝箱") { checked ->
             val c = GameHooks.currentConfig(); c.farmDailyTask = checked; GameHooks.saveAndPush(c)
         }
-        swRanch = addSwitch("牧场：收获/补养/添草/清扫") { checked ->
+        swRanch = addSwitch("牧场：收获/补养/添草/自动清扫牧场") { checked ->
             val c = GameHooks.currentConfig()
             c.ranchHarvest = checked
             c.ranchPlace = checked
@@ -456,6 +448,18 @@ class GameOverlayController(private val activity: Activity) {
             c.mallDailyFree = checked
             c.dailyShare = checked
             c.mysteryShop = checked
+            GameHooks.saveAndPush(c)
+        }
+
+        swClaimMail = addSwitch("福利：自动领取邮件奖励") { checked ->
+            val c = GameHooks.currentConfig()
+            c.claimMail = checked
+            GameHooks.saveAndPush(c)
+        }
+
+        swFriendSteal = addSwitch("好友：自动收取可偷作物/产物") { checked ->
+            val c = GameHooks.currentConfig()
+            c.friendSteal = checked
             GameHooks.saveAndPush(c)
         }
 
@@ -700,6 +704,8 @@ class GameOverlayController(private val activity: Activity) {
         swFarmTask.setCheckedSilently(c.farmDailyTask)
         swRanch.setCheckedSilently(c.ranchHarvest || c.ranchPlace || c.ranchFeed || c.ranchCleanStroke)
         swRanchTask.setCheckedSilently(c.ranchDailyTask)
+        swClaimMail.setCheckedSilently(c.claimMail)
+        swFriendSteal.setCheckedSilently(c.friendSteal)
         swWelfare.setCheckedSilently(c.mallDailyFree || c.dailyShare || c.mysteryShop)
     }
 

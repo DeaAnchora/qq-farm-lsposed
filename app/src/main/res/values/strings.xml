@@ -40,7 +40,7 @@
     <string name="cloud_notify_schedule_failed">云端预定：查询失败（%1$s）</string>
 
     <string name="module_display_name">QQ 农牧场助手</string>
-    <string name="module_tagline">《QQ经典农场》· 仅操作自家农牧场</string>
+    <string name="module_tagline">《QQ经典农场》· 默认仅操作自家农牧场</string>
     <string name="version_badge_format" translatable="false">v%1$s</string>
     <string name="about_title">关于</string>
     <string name="about_back">← 返回</string>
@@ -111,4 +111,8 @@
         <item>锁屏时跳过</item>
         <item>始终尝试拉起</item>
     </string-array>
+    <string name="ranch_clean">自动清扫牧场</string>
+    <string name="scope_note">默认仅操作自家农牧场；开启好友收取后将按随机延迟收取可偷好友的作物与产物，请自行评估风控风险。</string>
+    <string name="claim_mail">自动领取邮件奖励</string>
+    <string name="friend_steal">好友：自动收取可偷农场作物与牧场产物（默认关闭）</string>
 </resources>

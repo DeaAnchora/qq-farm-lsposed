@@ -66,6 +66,8 @@ class MainActivity : Activity() {
     private lateinit var swMallDailyFree: Switch
     private lateinit var swDailyShare: Switch
     private lateinit var swMysteryShop: Switch
+    private lateinit var swClaimMail: Switch
+    private lateinit var swFriendSteal: Switch
 
     private lateinit var etDelayMin: EditText
     private lateinit var etDelayMax: EditText
@@ -170,11 +172,13 @@ class MainActivity : Activity() {
         swRanchHarvest = findViewById(R.id.swRanchHarvest)
         swRanchPlace = findViewById(R.id.swRanchPlace)
         swRanchFeed = findViewById(R.id.swRanchFeed)
-        swRanchClean = findViewById(R.id.swRanchClean)
+        swRanchClean = findViewById(R.id.swRanchClean) // ranch_clean_stroke: 自动清扫牧场
         swRanchTask = findViewById(R.id.swRanchTask)
         swMallDailyFree = findViewById(R.id.swMallDailyFree)
         swDailyShare = findViewById(R.id.swDailyShare)
         swMysteryShop = findViewById(R.id.swMysteryShop)
+        swClaimMail = findViewById(R.id.swClaimMail)
+        swFriendSteal = findViewById(R.id.swFriendSteal)
         etDelayMin = findViewById(R.id.etDelayMin)
         etDelayMax = findViewById(R.id.etDelayMax)
         etErrorThreshold = findViewById(R.id.etErrorThreshold)
@@ -587,6 +591,8 @@ class MainActivity : Activity() {
         swMallDailyFree.isChecked = cfg.mallDailyFree
         swDailyShare.isChecked = cfg.dailyShare
         swMysteryShop.isChecked = cfg.mysteryShop
+        swClaimMail.isChecked = cfg.claimMail
+        swFriendSteal.isChecked = cfg.friendSteal
 
         etDelayMin.setText(cfg.delayMin.toString())
         etDelayMax.setText(cfg.delayMax.toString())
@@ -638,6 +644,8 @@ class MainActivity : Activity() {
             mallDailyFree = swMallDailyFree.isChecked,
             dailyShare = swDailyShare.isChecked,
             mysteryShop = swMysteryShop.isChecked,
+            claimMail = swClaimMail.isChecked,
+            friendSteal = swFriendSteal.isChecked,
             delayMin = delayMin.coerceIn(0, 20000),
             delayMax = delayMax.coerceIn(0, 20000),
             errorThreshold = threshold.coerceIn(1, 50)
@@ -672,6 +680,6 @@ class MainActivity : Activity() {
             append(formatCloudStatusText(cfg, allowUnsavedResult = false))
         }
         tvCloudSchedule.text = formatCloudStatusText(cfg, allowUnsavedResult = true)
-        tvFooter.text = "当前配置仅作用于你自己的农牧场（不收/不偷好友资源）。"
+        tvFooter.text = getString(R.string.scope_note)
     }
 }

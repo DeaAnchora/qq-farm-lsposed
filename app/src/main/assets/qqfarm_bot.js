@@ -19,7 +19,7 @@
     if (!G) { return; }
     if (G.__qqFarmAuto && G.__qqFarmAuto.__installed____) { return; }
 
-    var BOT_VERSION = '1.0.5';
+    var BOT_VERSION = '1.0.8';
     var BRIDGE_TAG = '[QQFARM_BRIDGE]';
 
     // ---------------------------------------------------------------------
@@ -405,7 +405,7 @@
         return {
             Writer: Writer, Reader: Reader, parse: parse, toBytes: toBytes,
             has: has, num: n, int: int, str: s, bool: bo, sub: sub, list: list,
-            intList: intList, bytesList: bytesList
+            intList: intList, bytesList: bytesList, utf8Decode: utf8Decode
         };
     })();
 
@@ -536,15 +536,6 @@
             var w = new PB.Writer();
             w.int(1, hostGid || 0);
             w.intList(2, instIds || []);
-            return w.finish();
-        },
-        strokeAnimal: function (hostGid, ref) {
-            var w = new PB.Writer();
-            w.int(1, hostGid || 0);
-            var inner = new PB.Writer();
-            inner.int(1, ref.ranch_inst_id);
-            inner.int(2, ref.animal_inst_id);
-            w.message(2, inner);
             return w.finish();
         },
         feedAnimal: function (targets, bucketType) {
@@ -860,10 +851,6 @@
                 opResultCount: PB.list(m, 2).length + PB.list(m, 5).length + PB.list(m, 3).length
             };
         },
-        stroke: function (bytes) {
-            var m = PB.parse(bytes);
-            return { triggered: PB.bool(m, 3), remainingTimes: PB.int(m, 4, -1) };
-        },
         addFeed: function (bytes) {
             var m = PB.parse(bytes);
             var d = PB.sub(m, 1);
@@ -922,6 +909,7 @@
         smc: null,
         itemManager: null,
         taskManager: null,
+        friendManager: null,
         ranchDataHelper: null,
         ranchPollHelper: null,
         animalSyncHelper: null,
@@ -972,6 +960,7 @@
     var MOD_METHODNAME = 'chunks:///_virtual/ServiceMethodName.ts';
     var MOD_SMC = 'chunks:///_virtual/SingletonModuleComp.ts';
     var MOD_ITEM_MANAGER = 'chunks:///_virtual/ItemManager.ts';
+    var MOD_FRIEND_MANAGER = 'chunks:///_virtual/FriendManager.ts';
     var MOD_TASK_MANAGER = 'chunks:///_virtual/TaskManager.ts';
     var MOD_RANCH_DATA = 'chunks:///_virtual/RanchDataHelper.ts';
     var MOD_RANCH_POLL = 'chunks:///_virtual/RanchPollHelper.ts';
@@ -1038,6 +1027,8 @@
             state.itemManager = ns.ItemManager;
         } else if (id === MOD_TASK_MANAGER && ns.TaskManager) {
             state.taskManager = ns.TaskManager;
+        } else if (id === MOD_FRIEND_MANAGER) {
+            state.friendManager = ns.FriendManager || ns.default;
         } else if (id === MOD_RANCH_DATA && ns.RanchDataHelper) {
             state.ranchDataHelper = ns.RanchDataHelper;
         } else if (id === MOD_RANCH_POLL && ns.RanchPollHelper) {
@@ -1125,7 +1116,7 @@
     }
 
     /** 只读旁路：从宿主自身请求里推断自己的 gid 与牧场实例 ID（不做任何改写）。 */
-    var GID_METHODS = { Harvest: 2, Farming: 2, WaterLand: 2, WeedOut: 2, Insecticide: 2, GetRanchDetail: 1, CleanAllRanch: 1, StrokeAnimal: 1, TriggerProduce: 1, AddFeed: 4 };
+    var GID_METHODS = { Harvest: 2, Farming: 2, WaterLand: 2, WeedOut: 2, Insecticide: 2, GetRanchDetail: 1, CleanAllRanch: 1, TriggerProduce: 1, AddFeed: 4 };
     function sniffRequest(payload, method, service) {
         try {
             if (!method || !GID_METHODS[method]) { return; }
@@ -1133,6 +1124,9 @@
             if (!bytes || !bytes.length) { return; }
             var m = PB.parse(bytes);
             var gid = PB.int(m, GID_METHODS[method], 0);
+            // Never infer ownership from a visit or merge another player's ranch IDs.
+            if ((method === 'Harvest' && PB.int(m, 5) === 2) ||
+                (gid && state.hostGid && gid !== state.hostGid)) { return; }
             if (gid > 10000 && gid !== state.hostGid) {
                 state.hostGid = gid;
                 log('已从宿主请求推断自己的 GID（用于牧场归属）');
@@ -1303,7 +1297,8 @@
         jitterPct: 20,
         farm: { harvest: true, removeDead: true, care: true, plant: true, sell: false, dailyTask: true },
         ranch: { enabled: true, harvest: true, place: true, feed: true, cleanStroke: true, dailyTask: true },
-        welfare: { mallDailyFree: true, dailyShare: true, mysteryShop: true },
+        welfare: { mallDailyFree: true, dailyShare: true, mysteryShop: true, claimMail: true },
+        friend: { steal: false },
         plantStrategy: 'bag',
         seedId: 0,
         delayMin: 800,
@@ -1512,6 +1507,9 @@
         feedMachine: 'gamepb.homesteadpb.FeedMachineService',
         mall: 'gamepb.mallpb.MallService',
         share: 'gamepb.sharepb.ShareService',
+        email: 'gamepb.emailpb.EmailService',
+        friend: 'gamepb.friendpb.FriendService',
+        visit: 'gamepb.visitpb.VisitService',
         mysteryShop: 'gamepb.mysteryshoppb.MysteryShopService'
     };
 
@@ -1537,7 +1535,6 @@
         PlaceAnimal: ['ranchChanged', 'bagChanged', 'taskChanged'],
         FeedAnimal: ['ranchChanged', 'bagChanged', 'taskChanged'],
         CleanAllRanch: ['ranchChanged', 'taskChanged'],
-        StrokeAnimal: ['ranchChanged', 'taskChanged'],
         TriggerProduce: ['ranchChanged', 'taskChanged'],
         AddFeed: ['ranchChanged', 'bagChanged', 'taskChanged'],
         Purchase: ['bagChanged'],
@@ -2067,32 +2064,6 @@
                     ENC.cleanAllRanch(hostGid || 0, hazardRanchIds), DEC.ranchChange);
                 if (cl.ok) { summary.ranchCleaned += hazardRanchIds.length; }
             }
-            // 仅抚摸本账号尚未抚摸过的可抚摸动物
-            var strokeTargets = [];
-            for (var r4 = 0; r4 < ranches.length && strokeTargets.length < (cfg.maxStrokes || 8); r4++) {
-                var rn = ranches[r4];
-                var list = rn.animals || [];
-                for (var a2 = 0; a2 < list.length && strokeTargets.length < (cfg.maxStrokes || 8); a2++) {
-                    var an = list[a2];
-                    if (an.strokable === true && (!hostGid || an.strokedGids.indexOf(hostGid) < 0)) {
-                        strokeTargets.push({ ranch_inst_id: rn.ranchInstId, animal_inst_id: an.animalInstId });
-                    }
-                }
-            }
-            if (strokeTargets.length) {
-                if (!hostGid || hostGid <= 0) {
-                    log('未获取到账号 GID，跳过抚摸动物');
-                } else {
-                    for (var st = 0; st < strokeTargets.length && !state.tripped; st++) {
-                        var sr = yield act('抚摸动物 x1', SVC.ranch, 'StrokeAnimal',
-                            ENC.strokeAnimal(hostGid, strokeTargets[st]), DEC.stroke);
-                        if (sr.ok) {
-                            summary.ranchStroked++;
-                            if (sr.data && sr.data.remainingTimes === 0) { break; }
-                        }
-                    }
-                }
-            }
         }
 
         if (!state.tripped && cfg.ranch.feed) {
@@ -2393,6 +2364,204 @@
         }
     }
 
+    // Optional calls never reset or increment the home circuit breaker.
+    function* optionalCall(service, method, writer) {
+        var result = yield rpc(service, method, writer.finish(), PB.parse, method);
+        if (!result.ok) { warn(method + ' 跳过：' + result.error); return null; }
+        return result.data || {};
+    }
+
+    function recordReward(summary, key, count) {
+        if (count > 0) {
+            summary[key] += count;
+            state.roundChanges.bagChanged = true;
+        }
+    }
+
+    function* mailCycle(summary) {
+        var seen = Object.create(null);
+        for (var scene = SCENE_OLD_FARM; scene <= SCENE_BIG_FARM; scene++) {
+            for (var type = 1; type <= 2; type++) { // SYSTEM / PLAYER (daily)
+                if (!state.cfg.welfare.claimMail) { return; }
+                var query = new PB.Writer().int(1, type).int(2, scene);
+                var inbox = yield* optionalCall(SVC.email, 'GetEmailList', query);
+                var ids = [];
+                PB.list(inbox, 1).forEach(function (preview) {
+                    var id = PB.str(preview, 1);
+                    var hasReward = PB.bool(preview, 5), isRead = PB.bool(preview, 4);
+                    if (id && hasReward === true && !isRead && !seen[id]) {
+                        seen[id] = true;
+                        ids.push(id);
+                    }
+                });
+                if (!ids.length) { continue; }
+                var batch = new PB.Writer().int(1, type);
+                ids.forEach(function (id) { batch.string(2, id); });
+                yield sleep(randInt(state.cfg.delayMin, state.cfg.delayMax));
+                if (!state.cfg.welfare.claimMail) { return; }
+                var reply = yield* optionalCall(SVC.email, 'BatchClaimEmail', batch.int(3, scene));
+                var pending = reply ? PB.bytesList(reply, 2).map(PB.utf8Decode) : ids;
+                var retry = ids.filter(function (id) { return pending.indexOf(id) >= 0; });
+                recordReward(summary, 'mailClaimed', ids.length - retry.length);
+                for (var j = 0; j < retry.length; j++) {
+                    yield sleep(randInt(state.cfg.delayMin, state.cfg.delayMax));
+                    if (!state.cfg.welfare.claimMail) { return; }
+                    var single = new PB.Writer().int(1, type).string(2, retry[j]).int(3, scene);
+                    if (yield* optionalCall(SVC.email, 'ClaimEmail', single)) {
+                        recordReward(summary, 'mailClaimed', 1);
+                    }
+                }
+            }
+        }
+    }
+
+    function friendEnabled() {
+        return state.cfg.friend && state.cfg.friend.steal === true && !state.tripped;
+    }
+
+    function* friendFarm(summary, entered, self, gid, hostType) {
+        var ids = [];
+        PB.list(entered, 2).forEach(function (land) {
+            var plant = PB.sub(land, 10);
+            if (PB.int(land, 1) > 0 && PB.bool(plant, 16) && PB.int(plant, 18) > 0 && PB.intList(plant, 14).indexOf(self) < 0) {
+                addUniqueId(ids, PB.int(land, 1));
+            }
+        });
+        if (!ids.length || !friendEnabled()) { return; }
+        var req = new PB.Writer().packedIntList(1, ids).int(2, gid).bool(3, false).int(4, hostType).int(5, 2);
+        var reply = yield* optionalCall(SVC.plant, 'Harvest', req);
+        if (!reply) { return; }
+        if (PB.has(reply, 5)) { warn('好友农场部分地块收取受限'); }
+        var rejected = PB.list(reply, 5).map(function (entry) { return PB.int(entry, 1); });
+        var drops = PB.list(reply, 7).filter(function (drop) { return PB.has(drop, 2); });
+        var reported = (drops.length ? drops : PB.list(reply, 1)).map(function (row) { return PB.int(row, 1); });
+        if (PB.has(reply, 2) || PB.has(reply, 6) || drops.length) {
+            var received = ids.filter(function (id) {
+                return rejected.indexOf(id) < 0 && (!reported.length || reported.indexOf(id) >= 0);
+            });
+            recordReward(summary, 'friendHarvested', received.length);
+        } else { warn('好友农场未获得作物'); }
+    }
+
+    function* friendRanch(summary, gid) {
+        var detail = yield* optionalCall(SVC.animal, 'GetRanchDetail', new PB.Writer().int(1, gid));
+        var req = new PB.Writer().int(1, gid), count = 0;
+        PB.list(detail, 1).forEach(function (ranch) {
+            var id = PB.int(ranch, 1);
+            if (id <= 0) { return; }
+            PB.list(ranch, 7).forEach(function (shelf) {
+                if (PB.bool(shelf, 5) && PB.int(shelf, 3) > 0) {
+                    req.message(2, new PB.Writer().int(1, id).int(2, PB.int(shelf, 1)));
+                    count++;
+                }
+            });
+        });
+        if (!count || !friendEnabled()) { return; }
+        var reply = yield* optionalCall(SVC.animal, 'StealProduce', req);
+        if (!reply) { return; }
+        var rewards = PB.list(reply, 4).filter(function (op) { return PB.has(op, 10); });
+        if (!rewards.length) { warn('好友牧场未获得产物'); }
+        recordReward(summary, 'friendRanchStolen', rewards.length);
+    }
+
+    function* friendSource() {
+        var plat = state.oops && state.oops.plat, qq = false, rows, cached = [];
+        try { qq = !!plat && plat.getPlatName() === 'qq'; } catch (e) { }
+        if (plat && typeof plat.getFriendStorage === 'function') {
+            var timer;
+            try {
+                rows = yield Promise.race([plat.getFriendStorage(), new Promise(function (resolve) {
+                    timer = setTimeout(resolve, state.cfg.rpcTimeoutMs || 15000);
+                })]);
+            } catch (e) { warn('好友存储读取失败，尝试缓存'); }
+            finally { clearTimeout(timer); }
+        }
+        try {
+            var manager = state.friendManager && (state.friendManager.ins || state.friendManager);
+            if (manager && Array.isArray(manager.clientFriendList)) { cached = manager.clientFriendList; }
+        } catch (e) { }
+        var seen = Object.create(null), ids = [];
+        state.moduleIds.forEach(function (id) {
+            var ns = state.modules[id];
+            try {
+                [ns.GlobalData, ns.default, ns].forEach(function (owner) {
+                    var model = owner && owner.selfModel;
+                    var own = model && (model.openId || model.open_id);
+                    if (own) { seen[String(own).trim()] = true; }
+                });
+            } catch (e) { }
+        });
+        function collect(row) {
+            var id = row && (row.openid || row.open_id || row.openId);
+            if (typeof id !== 'string') { return; }
+            id = id.trim();
+            if (id && !seen[id]) { seen[id] = true; ids.push(id); }
+        }
+        if (Array.isArray(rows)) { rows.forEach(collect); }
+        if (!ids.length) { cached.forEach(collect); }
+        return { sync: qq || ids.length > 0, ids: ids, cached: cached };
+    }
+
+    function* sceneFriends(source, scene, ranch) {
+        var request = new PB.Writer(), reply;
+        if (source.sync) {
+            // SyncAll is a full snapshot, not paginated. Empty lists omit repeated field 2.
+            source.ids.forEach(function (id) { request.string(2, id); });
+            reply = yield* optionalCall(SVC.friend, 'SyncAll', request.int(3, scene));
+        } else {
+            reply = yield* optionalCall(SVC.friend, 'GetAll', request.int(1, scene));
+        }
+        // Both replies use field 1 for repeated GameFriend.
+        var friends = PB.list(reply, 1);
+        if (source.sync && !source.ids.length && !friends.length && source.cached.length) {
+            return source.cached.filter(function (f) {
+                return f && !f.is_banned && (ranch ? f.big_farm_status && f.big_farm_status.steal_lot_count > 0 :
+                    f.plant && f.plant.steal_plant_num > 0);
+            }).map(function (f) { return { gid: Number(f.gid), hostType: Number(f.host_type) || 0 }; });
+        }
+        return friends.filter(function (f) {
+            var status = PB.sub(f, ranch ? 23 : 9);
+            return !PB.bool(f, 15) && (ranch ? PB.int(status, 4) > 0 || PB.bool(status, 1) : PB.int(status, 6) > 0);
+        }).map(function (f) { return { gid: PB.int(f, 1), hostType: PB.int(f, 11) }; });
+    }
+
+    function* friendScene(summary, self, scene, source) {
+        var ranch = scene === SCENE_BIG_FARM;
+        var friends = yield* sceneFriends(source, scene, ranch), visited = [];
+        for (var i = 0; i < friends.length && visited.length < 20; i++) {
+            var gid = friends[i].gid, hostType = friends[i].hostType;
+            if (!Number.isSafeInteger(gid) || gid <= 0 || gid === self || visited.indexOf(gid) >= 0) { continue; }
+            if (!friendEnabled()) { return; }
+            yield sleep(randInt(state.cfg.delayMin, state.cfg.delayMax));
+            if (!friendEnabled()) { return; }
+            visited.push(gid);
+            var enter = new PB.Writer().int(1, gid).int(2, 2).int(3, hostType);
+            var leave = new PB.Writer().int(1, gid).int(2, hostType);
+            try {
+                var entered = yield* optionalCall(SVC.visit, ranch ? 'EnterHomestead' : 'Enter', enter);
+                if (entered && friendEnabled()) {
+                    if (ranch) { yield* friendRanch(summary, gid); }
+                    else { yield* friendFarm(summary, entered, self, gid, hostType); }
+                }
+            } finally {
+                var left = yield* optionalCall(SVC.visit, ranch ? 'LeaveHomestead' : 'Leave', leave);
+            }
+            if (!left) { return false; }
+        }
+        return true;
+    }
+
+    function* friendCycle(summary) {
+        var self = resolveHostGid();
+        if (!Number.isSafeInteger(self) || self <= 0) { warn('尚未确认自己的 GID，跳过好友收取'); return; }
+        var source = yield* friendSource();
+        if (!friendEnabled()) { return; }
+        var left = yield* friendScene(summary, self, SCENE_OLD_FARM, source);
+        if (left && friendEnabled() && (state.latestRanches.length || state.mcboot.animal || state.mcboot.services.animalService)) {
+            yield* friendScene(summary, self, SCENE_BIG_FARM, source);
+        }
+    }
+
     function* welfareCycle(summary) {
         var cfg = state.cfg.welfare;
         if (!state.tripped && cfg.mallDailyFree) { yield claimMallDailyFree(summary); }
@@ -2521,7 +2690,8 @@
             durationMs: 0,
             lands: 0, harvested: 0, removed: 0, watered: 0, weeded: 0, insect: 0, planted: 0, sold: 0,
             farmTasks: 0, activeChests: 0, mallFree: 0, shareClaimed: 0, mysteryBought: 0,
-            ranchRanches: 0, ranchAnimals: 0, ranchHarvested: 0, ranchPlaced: 0, ranchCleaned: 0, ranchStroked: 0, ranchFed: 0, ranchGrass: 0, ranchTasks: 0,
+            ranchRanches: 0, ranchAnimals: 0, ranchHarvested: 0, ranchPlaced: 0, ranchCleaned: 0, ranchFed: 0, ranchGrass: 0, ranchTasks: 0,
+            mailClaimed: 0, friendHarvested: 0, friendRanchStolen: 0,
             skippedRanch: '',
             errors: 0
         };
@@ -2540,12 +2710,14 @@
         if (sm.farmTasks) { parts.push('农场任务' + sm.farmTasks); }
         if (sm.activeChests) { parts.push('活跃宝箱' + sm.activeChests); }
         if (sm.ranchHarvested) { parts.push('牧场收获' + sm.ranchHarvested); }
+        if (sm.mailClaimed) { parts.push('邮件奖励' + sm.mailClaimed); }
+        if (sm.friendHarvested) { parts.push('好友作物' + sm.friendHarvested); }
+        if (sm.friendRanchStolen) { parts.push('好友牧场产物' + sm.friendRanchStolen); }
         if (sm.mallFree) { parts.push('商城福利' + sm.mallFree); }
         if (sm.shareClaimed) { parts.push('每日分享' + sm.shareClaimed); }
         if (sm.mysteryBought) { parts.push('神秘商人' + sm.mysteryBought); }
         if (sm.ranchPlaced) { parts.push('补养' + sm.ranchPlaced); }
         if (sm.ranchCleaned) { parts.push('清扫' + sm.ranchCleaned); }
-        if (sm.ranchStroked) { parts.push('抚摸' + sm.ranchStroked); }
         if (sm.ranchFed) { parts.push('喂食' + sm.ranchFed); }
         if (sm.ranchGrass) { parts.push('添草' + sm.ranchGrass); }
         if (sm.ranchTasks) { parts.push('牧场任务' + sm.ranchTasks); }
@@ -2670,21 +2842,26 @@
         state.busy = true;
         state.pendingDueAt = 0;
         clearNextRun();
-        state.latestLands = [];
-        state.latestRanches = [];
+        var inspectFarm = cfg.farm.harvest || cfg.farm.removeDead || cfg.farm.care || cfg.farm.plant || cfg.farm.sell;
+        var inspectRanch = cfg.ranch.enabled && (cfg.ranch.harvest || cfg.ranch.place !== false || cfg.ranch.feed || cfg.ranch.cleanStroke);
+        var preserveHome = friendEnabled() && !inspectFarm && !inspectRanch;
+        if (!preserveHome) {
+            state.latestLands = [];
+            state.latestRanches = [];
+        }
         var changes = state.roundChanges = newRoundChanges();
         var summary = newSummary(reason);
         emitStatus();
         log('开始巡检（' + (reason === 'resume_due' ? '恢复补跑' : automated ? '定时' : '手动') + '）');
         return co(function* () {
-            if (cfg.farm.harvest || cfg.farm.removeDead || cfg.farm.care || cfg.farm.plant || cfg.farm.sell) {
+            if (inspectFarm) {
                 yield farmCycle(summary);
             }
             if (!state.tripped && cfg.farm.dailyTask) {
                 summary.farmTasks += yield claimTasks(SCENE_OLD_FARM, TASK_TYPE_FARM_DAILY, '农场每日', summary);
                 if (!state.tripped) { yield claimFarmActive(summary); }
             }
-            if (!state.tripped && cfg.ranch.enabled && (cfg.ranch.harvest || cfg.ranch.place !== false || cfg.ranch.feed || cfg.ranch.cleanStroke)) {
+            if (!state.tripped && inspectRanch) {
                 resolveHostGid();
                 yield ranchCycle(summary);
             }
@@ -2693,6 +2870,12 @@
             }
             if (!state.tripped && (cfg.welfare.mallDailyFree || cfg.welfare.dailyShare || cfg.welfare.mysteryShop)) {
                 yield welfareCycle(summary);
+            }
+            if (!state.tripped && state.cfg.welfare.claimMail) {
+                try { yield* mailCycle(summary); } catch (e) { warn('邮件领取跳过：' + e); }
+            }
+            if (friendEnabled()) {
+                try { yield* friendCycle(summary); } catch (e) { warn('好友收取跳过：' + e); }
             }
             return summary;
         }).then(function (result) {
@@ -2709,7 +2892,9 @@
             state.lastSummary = summaryText(sm) + '（' + Math.round(sm.durationMs / 1000) + 's）';
             log('本轮结束：' + state.lastSummary);
             emit({ type: 'summary', summary: sm, text: state.lastSummary, ts: ts() });
-            updateNextHarvest();
+            if (!preserveHome) { updateNextHarvest(); }
+            else if (state.running && !state.tripped) { scheduleNext(); }
+            else { emitStatus(); }
             if (state.cfg.autoRefreshUi !== false && (changes.farmLandsChanged || changes.bagChanged ||
                 changes.taskChanged || changes.ranchChanged || changes.feedMachineIds.length)) {
                 // Visual refresh is best-effort: never keep the automation cycle busy waiting for it.

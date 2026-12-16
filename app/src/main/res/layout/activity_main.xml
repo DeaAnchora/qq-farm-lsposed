@@ -268,7 +268,7 @@
                 <Switch
                     android:id="@+id/swRanchClean"
                     style="@style/RowSwitch"
-                    android:text="自动清扫与抚摸" />
+                    android:text="@string/ranch_clean" />
                 <View style="@style/PorcelainDivider" />
                 <Switch
                     android:id="@+id/swRanchTask"
@@ -292,6 +292,13 @@
                     android:id="@+id/swMysteryShop"
                     style="@style/RowSwitch"
                     android:text="买齐神秘商人商品（消耗游戏货币）" />
+                <View style="@style/PorcelainDivider" />
+                <Switch android:id="@+id/swClaimMail" style="@style/RowSwitch"
+                    android:text="@string/claim_mail" />
+            </LinearLayout>
+            <LinearLayout style="@style/PorcelainCard">
+                <Switch android:id="@+id/swFriendSteal" style="@style/RowSwitch"
+                    android:text="@string/friend_steal" />
             </LinearLayout>
             <LinearLayout style="@style/PorcelainCard">
                 <TextView style="@style/PorcelainEyebrow" android:text="SAFETY GUARD" />
@@ -326,7 +333,7 @@
                     android:id="@id/etErrorThreshold" android:layout_width="match_parent" />
                 <TextView
                     style="@style/PorcelainHint"
-                    android:text="说明：只操作自己的农牧场，不访问好友资源；所有请求复用游戏自身连接与加密链路。" android:layout_marginTop="10dp" />
+                    android:text="@string/scope_note" android:layout_marginTop="10dp" />
             </LinearLayout>
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:orientation="horizontal" android:layout_marginTop="14dp"
