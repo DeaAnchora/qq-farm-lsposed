@@ -291,6 +291,12 @@ object GameHooks {
             n.contains("qqmini", ignoreCase = true)
     }
 
+    @Suppress("DEPRECATION")
+    internal fun displayId(act: Activity): Int? = if (android.os.Build.VERSION.SDK_INT >= 30)
+        act.display?.displayId else act.windowManager.defaultDisplay?.displayId
+
+    private fun isVirtualDisplay(act: Activity) = displayId(act)?.let { it != android.view.Display.DEFAULT_DISPLAY } == true
+
     private fun handleGameActivity(act: Activity, source: String) {
         try {
             installForClassLoader(act.javaClass.classLoader, source)
@@ -891,6 +897,7 @@ object GameHooks {
     // 4. 悬浮层
     // ------------------------------------------------------------------
     private fun showOverlay(act: Activity, container: ViewGroup?) {
+        if (isVirtualDisplay(act)) return
         main.post {
             try {
                 if (act.isFinishing || isDestroyedSafe(act)) return@post

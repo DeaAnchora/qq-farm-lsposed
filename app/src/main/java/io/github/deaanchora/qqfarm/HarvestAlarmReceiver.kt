@@ -12,6 +12,28 @@ class HarvestAlarmReceiver : BroadcastReceiver() {
         private const val GAME_SYNC_PREFS = "game_activation"
         private const val SEEN_GAME_SYNC = "seen_game_sync"
 
+        internal fun markGameSync(context: Context) {
+            if (!hasGameSync(context)) {
+                context.getSharedPreferences(GAME_SYNC_PREFS, Context.MODE_PRIVATE).edit()
+                    .putBoolean(SEEN_GAME_SYNC, true).apply()
+            }
+        }
+
+        internal fun syncFromGame(context: Context, extras: android.os.Bundle): Boolean {
+            if (!extras.containsKey(HarvestNotifier.EXTRA_ENABLED) ||
+                !extras.containsKey(HarvestNotifier.EXTRA_HARVEST_AT)) return false
+            HarvestNotifier.handleSync(
+                context,
+                ConfigStore.loadInApp(context).notifyOnHarvest && extras.getBoolean(HarvestNotifier.EXTRA_ENABLED),
+                extras.getLong(HarvestNotifier.EXTRA_HARVEST_AT),
+                extras.getString(HarvestNotifier.EXTRA_REASON).orEmpty().take(160),
+                extras.getLong(HarvestNotifier.EXTRA_FARM_NEXT_AT),
+                extras.getLong(HarvestNotifier.EXTRA_RANCH_NEXT_AT)
+            )
+            markGameSync(context)
+            return true
+        }
+
         internal fun hasGameSync(context: Context): Boolean =
             context.getSharedPreferences(GAME_SYNC_PREFS, Context.MODE_PRIVATE).getBoolean(SEEN_GAME_SYNC, false)
     }
@@ -21,10 +43,27 @@ class HarvestAlarmReceiver : BroadcastReceiver() {
             when (intent.action) {
                 FreeformRules.EXTERNAL -> {
                     if (Build.VERSION.SDK_INT >= 34 && sentFromPackage?.let { it != FreeformRules.PN } == true) return
-                    Freeform.external(context, intent)
+                    val pending = goAsync()
+                    val finish = Freeform.once { pending.finish() }
+                    var delegated = false
+                    try {
+                        Freeform.external(context, intent, finish)
+                        delegated = true
+                    } finally {
+                        if (!delegated) finish()
+                    }
                 }
                 FreeformRules.ENTER, FreeformRules.DONE -> {
                     if (Build.VERSION.SDK_INT >= 34 && sentFromPackage != C.QQ_PKG) return
+                    val patrol = HeadlessPatrolService.receipt(intent)
+                    if (patrol != null) {
+                        if (isOrderedBroadcast && patrol > 0) {
+                            resultData = patrol.toString()
+                            setResultExtras(android.os.Bundle().apply { putBoolean("headless", true) })
+                        }
+                        return
+                    }
+                    if (intent.getIntExtra("display_id", 0) > 0) return
                     val session = Freeform.receipt(context, intent)
                     if (isOrderedBroadcast && session > 0) resultData = session.toString()
                 }
@@ -32,22 +71,7 @@ class HarvestAlarmReceiver : BroadcastReceiver() {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
                         sentFromPackage != C.QQ_PKG
                     ) return
-                    if (!intent.hasExtra(HarvestNotifier.EXTRA_ENABLED) ||
-                        !intent.hasExtra(HarvestNotifier.EXTRA_HARVEST_AT)
-                    ) return
-                    HarvestNotifier.handleSync(
-                        context,
-                        ConfigStore.loadInApp(context).notifyOnHarvest && intent.getBooleanExtra(HarvestNotifier.EXTRA_ENABLED, false),
-                        intent.getLongExtra(HarvestNotifier.EXTRA_HARVEST_AT, 0L),
-                        intent.getStringExtra(HarvestNotifier.EXTRA_REASON).orEmpty().take(160),
-                        intent.getLongExtra(HarvestNotifier.EXTRA_FARM_NEXT_AT, 0L),
-                        intent.getLongExtra(HarvestNotifier.EXTRA_RANCH_NEXT_AT, 0L)
-                    )
-                    // Only this inbound path marks activation; local changes to reminders never do.
-                    if (!hasGameSync(context)) {
-                        context.getSharedPreferences(GAME_SYNC_PREFS, Context.MODE_PRIVATE).edit()
-                            .putBoolean(SEEN_GAME_SYNC, true).apply()
-                    }
+                    syncFromGame(context, intent.extras ?: return)
                 }
                 HarvestNotifier.ACTION_FIRE_HARVEST -> {
                     if (!HarvestNotifier.isOwnAlarm(context, intent.getStringExtra(HarvestNotifier.EXTRA_ALARM_TOKEN))) return

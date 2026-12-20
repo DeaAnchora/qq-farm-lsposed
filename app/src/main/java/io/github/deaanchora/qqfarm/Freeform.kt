@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.PowerManager
 import android.util.Log
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /** Session transitions run on the module main thread; shell calls never block it. */
@@ -19,33 +20,88 @@ internal object Freeform {
     private fun locked(c: Context) = !c.getSystemService(PowerManager::class.java).isInteractive ||
         c.getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
-    fun external(c: Context, i: Intent) {
-        val cfg = ConfigStore.loadInApp(c)
-        if (!cfg.freeformAutoLaunch || i.getStringExtra("source_id") != "qq-farm") return
-        // source_package, title and body are metadata, not proof of sender identity.
-        val url = i.getStringExtra("click_url")
-        if (i.getBooleanExtra("is_test", false)) {
-            if (!FreeformRules.safe(url)) return
-            Log.i(C.TAG, "PN freeform test received")
-        }
-        val id = i.getLongExtra("event_id", 0L)
-        // An exported broadcast must not turn into a privileged launcher for unrelated QQ routes.
-        val farmUrl = url?.takeIf { FreeformRules.safe(it) && it.contains(C.FARM_APPID.toString()) &&
-            (it.startsWith("mqqapi://microapp/open?") || it.startsWith("mqqapi://miniapp/open?")) }
-        auto(c, if (id > 0) "qq-farm:$id" else "", farmUrl)
+    internal fun once(onDone: () -> Unit): () -> Unit {
+        val finished = AtomicBoolean()
+        return { if (finished.compareAndSet(false, true)) onDone() }
     }
 
-    fun auto(context: Context, key: String, url: String?) {
-        val c = context.applicationContext
+    fun external(c: Context, i: Intent, onDone: () -> Unit = {}) {
+        val done = once(onDone)
+        var delegated = false
+        try {
+            val cfg = ConfigStore.loadInApp(c)
+            if (!FreeformRules.autoAllowed(cfg.freeformAutoLaunch, cfg.headlessOnAuto) || i.getStringExtra("source_id") != "qq-farm") return
+            // source_package, title and body are metadata, not proof of sender identity.
+            val url = i.getStringExtra("click_url")
+            if (i.getBooleanExtra("is_test", false)) {
+                if (!FreeformRules.safe(url)) return
+                Log.i(C.TAG, "PN freeform test received")
+            }
+            val id = i.getLongExtra("event_id", 0L)
+            // An exported broadcast must not turn into a privileged launcher for unrelated QQ routes.
+            val farmUrl = url?.takeIf { FreeformRules.safe(it) && it.contains(C.FARM_APPID.toString()) &&
+                (it.startsWith("mqqapi://microapp/open?") || it.startsWith("mqqapi://miniapp/open?")) }
+            auto(c, if (id > 0) "qq-farm:$id" else "", farmUrl, done)
+            delegated = true
+        } finally {
+            if (!delegated) done()
+        }
+    }
+
+    fun auto(context: Context, key: String, url: String?, onDone: () -> Unit = {}) {
+        val done = once(onDone)
+        var delegated = false
+        try {
+            val c = context.applicationContext
+            val cfg = ConfigStore.loadInApp(c)
+            if (!FreeformRules.autoAllowed(cfg.freeformAutoLaunch, cfg.headlessOnAuto)) return
+            val p = prefs(c)
+            val now = System.currentTimeMillis()
+            val seen = p.getString("seen", "").orEmpty().split('|').filter { it.isNotBlank() }
+            if (FreeformRules.duplicate(now, p.getLong("last", 0), key, seen.toSet())) return
+            p.edit().putLong("last", now).putString("seen", (seen + key).takeLast(64).joinToString("|")).apply()
+            val activeDuration = if (p.getBoolean("auto", false) && p.contains("task")) 180_000L else 60_000L
+            if (FreeformRules.live(now, p.getLong("start", 0), activeDuration)) return
+            if (!cfg.headlessOnAuto) return fallbackAuto(c, url)
+            val main = android.os.Handler(c.mainLooper)
+            thread(name = "farm-auto-root") {
+                var posted = false
+                try {
+                    val root = WindowLauncher.hasRootAccess()
+                    val started = root && ConfigStore.loadInApp(c).headlessOnAuto && p.getLong("last", 0) == now &&
+                        HeadlessPatrolService.startFromBackground(c, url, "auto:$key", allowRootExempt = true)
+                    posted = main.post {
+                        try {
+                            if (started) return@post
+                            val latest = ConfigStore.loadInApp(c)
+                            if (!FreeformRules.autoAllowed(latest.freeformAutoLaunch, latest.headlessOnAuto) || p.getLong("last", 0) != now) return@post
+                            if (latest.freeformAutoLaunch) fallbackAuto(c, url)
+                            else HarvestNotifier.postHeadlessResultNotification(c,
+                                if (!root) "自动后台巡检需要 Root 权限，请点击打开农场" else "无法启动自动后台巡检，请点击打开农场",
+                                title = "QQ农牧场后台巡检", failure = true)
+                        } catch (e: RuntimeException) {
+                            Log.w(C.TAG, "Auto fallback failed", e)
+                        } finally {
+                            done()
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(C.TAG, "Auto patrol start failed", e)
+                } finally {
+                    if (!posted) done()
+                }
+            }
+            delegated = true
+        } finally {
+            if (!delegated) done()
+        }
+    }
+
+    fun fallbackAuto(c: Context, url: String?) {
         val cfg = ConfigStore.loadInApp(c)
         if (!cfg.freeformAutoLaunch) return
-        val p = prefs(c)
         val now = System.currentTimeMillis()
-        val seen = p.getString("seen", "").orEmpty().split('|').filter { it.isNotBlank() }
-        if (FreeformRules.duplicate(now, p.getLong("last", 0), key, seen.toSet())) return
-        p.edit().putLong("last", now).putString("seen", (seen + key).takeLast(64).joinToString("|")).apply()
-        val activeDuration = if (p.getBoolean("auto", false) && p.contains("task")) 180_000L else 60_000L
-        if (FreeformRules.live(now, p.getLong("start", 0), activeDuration)) return
+        val p = prefs(c)
         if (locked(c) && cfg.freeformLockPolicy != "always") {
             if (cfg.freeformLockPolicy == "skip") return
             p.edit().putLong("deferred", now).putString("url", url?.takeIf(FreeformRules::safe)).apply()
@@ -95,8 +151,7 @@ internal object Freeform {
         prefs(c).edit().remove("start").remove("task").remove("closing").remove("auto").apply()
     }
 
-    fun launch(c: Context, raw: String?, auto: Boolean, window: Boolean, done: () -> Unit = {}) {
-        val url = raw?.takeIf(FreeformRules::safe) ?: HarvestNotifier.FARM_LAUNCH_URI
+    fun prepareLaunch(c: Context) {
         clearWait(c)
         // Older versions disabled this component when local reminders were disabled.
         val receiver = android.content.ComponentName(c, HarvestAlarmReceiver::class.java)
@@ -105,6 +160,11 @@ internal object Freeform {
             pm.setComponentEnabledSetting(receiver, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
                 android.content.pm.PackageManager.DONT_KILL_APP)
         }
+    }
+
+    fun launch(c: Context, raw: String?, auto: Boolean, window: Boolean, done: () -> Unit = {}) {
+        val url = raw?.takeIf(FreeformRules::safe) ?: HarvestNotifier.FARM_LAUNCH_URI
+        prepareLaunch(c)
         val start = if (window) System.currentTimeMillis() else 0L
         prefs(c).edit().putLong("start", start).putBoolean("auto", auto).remove("task").remove("closing").apply()
         if (window && WindowLauncher.isHyperOsOrMiui()) {

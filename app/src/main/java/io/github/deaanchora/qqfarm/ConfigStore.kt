@@ -78,6 +78,48 @@ object ConfigStore {
         openPrefs(context).edit().putBoolean(FarmConfig.K.EXCLUDE_FROM_RECENTS, exclude).apply()
     }
 
+    data class PatrolIpc(val port: Int, val secret: String, val display: Int, val session: Long)
+
+    private const val KEY_PATROL_PORT = "patrol_ipc_port"
+    private const val KEY_PATROL_SECRET = "patrol_ipc_secret"
+    private const val KEY_PATROL_DISPLAY = "patrol_ipc_display"
+    private const val KEY_PATROL_SESSION = "patrol_ipc_session"
+
+    fun savePatrolIpc(context: Context, port: Int, secret: String, display: Int, session: Long) {
+        openPrefs(context).edit()
+            .putInt(KEY_PATROL_PORT, port)
+            .putString(KEY_PATROL_SECRET, secret)
+            .putInt(KEY_PATROL_DISPLAY, display)
+            .putLong(KEY_PATROL_SESSION, session)
+            .commit()
+    }
+
+    fun clearPatrolIpc(context: Context) {
+        openPrefs(context).edit()
+            .remove(KEY_PATROL_PORT)
+            .remove(KEY_PATROL_SECRET)
+            .remove(KEY_PATROL_DISPLAY)
+            .remove(KEY_PATROL_SESSION)
+            .commit()
+    }
+
+    fun readPatrolIpc(): PatrolIpc? {
+        val p = xprefs ?: run { initXPrefs(); xprefs } ?: return null
+        return try {
+            p.reload()
+            if (p.file == null) return null
+            val port = p.getInt(KEY_PATROL_PORT, 0)
+            val secret = p.getString(KEY_PATROL_SECRET, "").orEmpty()
+            val display = p.getInt(KEY_PATROL_DISPLAY, -1)
+            val session = p.getLong(KEY_PATROL_SESSION, 0L)
+            if (port in 1..65535 && secret.isNotEmpty() && display > 0 && session > 0L) {
+                PatrolIpc(port, secret, display, session)
+            } else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     // ---------- QQ 进程内（悬浮面板） ----------
 
     fun openOverlayPrefs(context: Context): SharedPreferences =
@@ -135,6 +177,7 @@ internal object OverlaySettings {
         val overlayUpdatedAt = overlay[K.OVERLAY_UPDATED_AT] as? Long ?: 0L
         if (overlay.isEmpty() || moduleUpdatedAt > overlayUpdatedAt) return base
 
+        // Window launch policies are module-only, even for newer overlay snapshots.
         fun flag(key: String, fallback: Boolean) = overlay[key] as? Boolean ?: fallback
         return base.copy(
             enabled = flag(K.ENABLED, base.enabled),

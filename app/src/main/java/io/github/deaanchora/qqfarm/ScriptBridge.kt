@@ -288,17 +288,18 @@ object ScriptBridge {
                 BridgeState.farmNextAt, BridgeState.ranchNextAt
             )
         }
+        val completion = HarvestNotifyBridge.progress(appContext, BridgeState.busy, harvestScheduleKnown,
+            o.optString("summary", o.optString("lastSummary")), BridgeState.nextHarvestAt,
+            BridgeState.nextHarvestReason, cfg)
         if (cfg.cloudNotifyEnabled && harvestScheduleKnown) {
             CloudNotifyClient.sync(
                 true, cfg.cloudNotifyUrl, cfg.cloudNotifyToken,
                 BridgeState.nextHarvestAt, BridgeState.nextHarvestReason,
-                BridgeState.farmNextAt, BridgeState.ranchNextAt
+                BridgeState.farmNextAt, BridgeState.ranchNextAt, completion
             )
         } else if (!cfg.cloudNotifyEnabled) {
             CloudNotifyClient.cancelEnabledPlan()
         }
-        HarvestNotifyBridge.progress(appContext, BridgeState.busy, harvestScheduleKnown,
-            o.optString("summary", o.optString("lastSummary")), BridgeState.nextHarvestAt)
     }
 
     // ------------------------------------------------------------------

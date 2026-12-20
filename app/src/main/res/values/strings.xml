@@ -84,7 +84,13 @@
     <string name="ff_granted">通知使用权：已授权</string>
     <string name="ff_denied">通知使用权：未授权</string>
     <string name="ff_click">点击通知时以小窗模式打开 QQ 农场</string>
-    <string name="ff_auto">通知到达时自动小窗拉起并执行任务</string>
+    <string name="ff_auto">收到提醒时自动拉起并执行任务</string>
+    <string name="headless_click">点击收获通知时优先后台巡检</string>
+    <string name="headless_auto">收到云端/收获通知后自动后台巡检（含锁屏）</string>
+    <string name="headless_hint">需 Root；点击或收到云端/本地提醒时可直接离屏静默巡检（无需开启自动小窗），巡检完成同步下次提醒后推送结果（HyperOS 优先通过超级岛展示）。为确保从最近任务移除后仍能可靠唤醒，建议在 HyperOS 中允许本模块自启动，并将省电策略设为无限制。</string>
+    <string name="headless_test">测试后台巡检</string>
+    <string name="headless_root">测试后台巡检需要 Root 权限</string>
+    <string name="headless_failed">无法启动后台巡检</string>
     <string name="ff_style">小窗停靠形态</string>
     <string name="ff_corner">迷你小窗停靠角落</string>
     <string name="ff_close">自动任务完成后自动关闭小窗</string>

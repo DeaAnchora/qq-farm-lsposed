@@ -13,6 +13,8 @@ data class FarmConfig(
     var intervalMin: Int = 10,
     var smartSchedule: Boolean = true,
     var notifyOnHarvest: Boolean = true,
+    var headlessOnClick: Boolean = false,
+    var headlessOnAuto: Boolean = false,
     var freeformOnClick: Boolean = true,
     var freeformAutoLaunch: Boolean = false,
     var freeformWindowStyle: String = "mini",
@@ -105,6 +107,8 @@ data class FarmConfig(
 
     fun toUiJson(): String {
         val o = JSONObject(toJsJson()) // Includes scheduling and notification settings.
+        o.put("headlessOnClick", headlessOnClick)
+        o.put("headlessOnAuto", headlessOnAuto)
         o.put("farmHarvest", harvest)
         o.put("farmCare", care)
         o.put("farmTask", farmDailyTask)
@@ -120,6 +124,8 @@ data class FarmConfig(
         edit.putBoolean(K.SMART_SCHEDULE, smartSchedule)
         edit.putBoolean(K.NOTIFY_ON_HARVEST, notifyOnHarvest)
         if (includeCloud) {
+            edit.putBoolean(K.HEADLESS_ON_CLICK, headlessOnClick)
+            edit.putBoolean(K.HEADLESS_ON_AUTO, headlessOnAuto)
             edit.putBoolean(K.FREEFORM_ON_CLICK, freeformOnClick)
             edit.putBoolean(K.FREEFORM_AUTO_LAUNCH, freeformAutoLaunch)
             edit.putString(K.FREEFORM_WINDOW_STYLE, freeformWindowStyle)
@@ -172,6 +178,8 @@ data class FarmConfig(
         const val INTERVAL = "interval_min"
         const val SMART_SCHEDULE = "smart_schedule"
         const val NOTIFY_ON_HARVEST = "notify_on_harvest"
+        const val HEADLESS_ON_CLICK = "headless_on_click"
+        const val HEADLESS_ON_AUTO = "headless_on_auto"
         const val FREEFORM_ON_CLICK = "freeform_on_click"
         const val FREEFORM_AUTO_LAUNCH = "freeform_auto_launch"
         const val FREEFORM_WINDOW_STYLE = "freeform_window_style"
@@ -219,6 +227,8 @@ data class FarmConfig(
                 enabled = p.getBoolean(K.ENABLED, d.enabled),
                 smartSchedule = p.getBoolean(K.SMART_SCHEDULE, d.smartSchedule),
                 notifyOnHarvest = p.getBoolean(K.NOTIFY_ON_HARVEST, d.notifyOnHarvest),
+                headlessOnClick = p.getBoolean(K.HEADLESS_ON_CLICK, false),
+                headlessOnAuto = p.getBoolean(K.HEADLESS_ON_AUTO, false),
                 freeformOnClick = p.getBoolean(K.FREEFORM_ON_CLICK, d.freeformOnClick),
                 freeformAutoLaunch = p.getBoolean(K.FREEFORM_AUTO_LAUNCH, d.freeformAutoLaunch),
                 freeformWindowStyle = p.getString(K.FREEFORM_WINDOW_STYLE, d.freeformWindowStyle).orEmpty(),

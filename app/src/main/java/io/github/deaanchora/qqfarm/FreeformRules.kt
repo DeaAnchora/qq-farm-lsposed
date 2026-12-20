@@ -8,6 +8,11 @@ internal object FreeformRules {
     const val ENTER = "io.github.deaanchora.qqfarm.ACTION_FARM_ENTERED"
     const val DONE = "io.github.deaanchora.qqfarm.ACTION_FARM_CYCLE_DONE"
 
+    fun headless(enabled: Boolean, force: Boolean, skipHeadless: Boolean) = !skipHeadless && (enabled || force)
+
+    fun autoAllowed(freeformAuto: Boolean, headlessAuto: Boolean) = freeformAuto || headlessAuto
+    fun autoFallbackToWindow(freeformAuto: Boolean, source: String?) = freeformAuto && source?.startsWith("auto:") == true
+
     fun missingStack(status: String) = status.lineSequence().any { line ->
         line.startsWith("AppLockActivity=") && "stackId=null" in line.split(' ')
     }

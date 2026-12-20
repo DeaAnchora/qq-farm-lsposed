@@ -326,6 +326,18 @@ class MainActivity : Activity() {
 
     private fun setupListeners() {
         findViewById<Switch>(R.id.ff_listen).setOnCheckedChangeListener { _, _ -> updateWindowStatus() }
+        findViewById<Button>(R.id.headless_test).setOnClickListener {
+            kotlin.concurrent.thread(name = "farm-test-root") {
+                val root = WindowLauncher.hasRootAccess()
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (!root) Toast.makeText(this, R.string.headless_root, Toast.LENGTH_SHORT).show()
+                    else if (!HeadlessPatrolService.start(this, null, "test")) {
+                        Toast.makeText(this, R.string.headless_failed, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
         findViewById<Button>(R.id.ff_test).setOnClickListener {
             startActivity(FarmLaunchProxyActivity.intent(this, "main_test").putExtra("extra_force_freeform", true))
         }
@@ -556,6 +568,8 @@ class MainActivity : Activity() {
         swEnabled.isChecked = cfg.enabled
         swSmartSchedule.isChecked = cfg.smartSchedule
         swNotifyOnHarvest.isChecked = cfg.notifyOnHarvest
+        findViewById<Switch>(R.id.headless_click).isChecked = cfg.headlessOnClick
+        findViewById<Switch>(R.id.headless_auto).isChecked = cfg.headlessOnAuto
         findViewById<Switch>(R.id.ff_click).isChecked = cfg.freeformOnClick
         findViewById<Switch>(R.id.ff_auto).isChecked = cfg.freeformAutoLaunch
         findViewById<Switch>(R.id.ff_close).isChecked = cfg.freeformAutoClose
@@ -611,6 +625,8 @@ class MainActivity : Activity() {
             enabled = swEnabled.isChecked,
             smartSchedule = swSmartSchedule.isChecked,
             notifyOnHarvest = swNotifyOnHarvest.isChecked,
+            headlessOnClick = findViewById<Switch>(R.id.headless_click).isChecked,
+            headlessOnAuto = findViewById<Switch>(R.id.headless_auto).isChecked,
             freeformOnClick = findViewById<Switch>(R.id.ff_click).isChecked,
             freeformAutoLaunch = findViewById<Switch>(R.id.ff_auto).isChecked,
             freeformAutoClose = findViewById<Switch>(R.id.ff_close).isChecked,

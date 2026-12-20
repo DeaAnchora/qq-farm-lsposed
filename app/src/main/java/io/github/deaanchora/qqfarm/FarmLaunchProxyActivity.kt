@@ -15,8 +15,20 @@ class FarmLaunchProxyActivity : Activity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState != null) return finish()
         val cfg = ConfigStore.loadInApp(this)
-        Freeform.launch(this, intent.getStringExtra("extra_click_url"), false,
-            cfg.freeformOnClick || intent.getBooleanExtra("extra_force_freeform", false)) { finish() }
+        val window = intent.getBooleanExtra("extra_force_freeform", false)
+        val skipHeadless = intent.getBooleanExtra("extra_skip_headless", false)
+        val url = intent.getStringExtra("extra_click_url")
+        fun fallback() = Freeform.launch(this, url, false, cfg.freeformOnClick || window) { finish() }
+        if (!FreeformRules.headless(cfg.headlessOnClick, intent.getBooleanExtra("extra_force_headless", false), skipHeadless)) {
+            return fallback()
+        }
+        kotlin.concurrent.thread(name = "farm-click-root") {
+            val root = WindowLauncher.hasRootAccess()
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (root && HeadlessPatrolService.start(this, url, "click")) finish() else fallback()
+            }
+        }
     }
 
     companion object {
@@ -86,7 +98,7 @@ internal object WindowLauncher {
         context.startActivity(target, opts?.toBundle())
     }.onFailure { Log.w(C.TAG, "QQ launch: ${it.javaClass.simpleName}") }.isSuccess
 
-    private fun quote(value: String) = "'" + value.replace("'", "'\\''") + "'"
+    fun quote(value: String) = "'" + value.replace("'", "'\\''") + "'"
     private fun su(command: String) = HyperOsWindowHelper.command("su", "-c", command)
     private fun helper(context: Context, command: String) = su("CLASSPATH=${quote(context.applicationInfo.sourceDir)} " +
         "app_process /system/bin ${HyperOsWindowHelper::class.java.name} $command")

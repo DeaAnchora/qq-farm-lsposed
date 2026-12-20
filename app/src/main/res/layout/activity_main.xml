@@ -149,6 +149,10 @@
                 <TextView android:id="@+id/ff_status" style="@style/PorcelainHint" />
                 <Switch android:id="@+id/ff_click" style="@style/RowSwitch" android:text="@string/ff_click" />
                 <Switch android:id="@+id/ff_auto" style="@style/RowSwitch" android:text="@string/ff_auto" />
+                <Switch android:id="@+id/headless_click" style="@style/RowSwitch" android:text="@string/headless_click" />
+                <Switch android:id="@+id/headless_auto" style="@style/RowSwitch" android:text="@string/headless_auto" />
+                <TextView style="@style/PorcelainHint" android:text="@string/headless_hint" />
+                <Button android:id="@+id/headless_test" style="@style/PorcelainAction" android:layout_width="match_parent" android:text="@string/headless_test" />
                 <TextView style="@style/PorcelainFieldLabel" android:text="@string/ff_style" />
                 <Spinner android:id="@+id/ff_style" android:layout_width="match_parent" android:layout_height="48dp" />
                 <TextView style="@style/PorcelainFieldLabel" android:text="@string/ff_corner" />

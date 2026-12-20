@@ -7,6 +7,7 @@ import org.junit.Test
 
 class ConfigStoreMergeTest {
     private val base = FarmConfig(
+        headlessOnClick = true, headlessOnAuto = true,
         errorThreshold = 20, intervalMin = 25, jitterPct = 12, delayMin = 1200, delayMax = 2400,
         plantStrategy = "fixed", seedId = 77L, sell = true, maxStrokes = 3, addFeedCount = 4,
         excludeFromRecents = false, cloudNotifyEnabled = true, cloudNotifyUrl = "test",
@@ -43,6 +44,7 @@ class ConfigStoreMergeTest {
         val switches = OverlaySettings.switches(off)
         assertEquals(20, switches.size)
         val dirty = switches + mapOf(K.OVERLAY_UPDATED_AT to 3L, K.ERROR_THRESHOLD to 5,
+            K.HEADLESS_ON_CLICK to false, K.HEADLESS_ON_AUTO to false,
             K.DELAY_MIN to 800, K.DELAY_MAX to 1800, K.STRATEGY to "bag", K.INTERVAL to 10,
             K.SEED_ID to 0L, K.SELL to false, K.JITTER to 20, K.MAX_STROKES to 8, K.ADD_FEED to 10,
             K.EXCLUDE_FROM_RECENTS to true, K.CLOUD_NOTIFY_ENABLED to false, K.CLOUD_NOTIFY_URL to "",

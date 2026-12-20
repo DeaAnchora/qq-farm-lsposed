@@ -60,6 +60,7 @@ object CloudNotifyClient {
     private var lastQueued: Update? = null
     private var lastQueuedAtMs = 0L
     private var lastSuccessful: Update? = null
+    private var lastError = ""
     private var configWarningLogged = false
 
     fun resolveEndpoint(rawUrl: String, pathSuffix: String): String? {
@@ -83,9 +84,11 @@ object CloudNotifyClient {
     }
 
     @Synchronized
-    fun sync(enabled: Boolean, rawUrl: String, token: String, harvestAt: Long, reason: String, farmNextAt: Long, ranchNextAt: Long) {
+    fun sync(enabled: Boolean, rawUrl: String, token: String, harvestAt: Long, reason: String, farmNextAt: Long, ranchNextAt: Long,
+             onResult: ((Boolean, String) -> Unit)? = null) {
         val endpoint = resolveEndpoint(rawUrl, SCHEDULE)
         if (endpoint == null || !validToken(token)) {
+            onResult?.invoke(false, "云端地址或凭据无效")
             if (enabled && !configWarningLogged) {
                 configWarningLogged = true
                 val detail = if (rawUrl.isBlank() || token.isBlank()) "请填写服务器地址和 Token" else "服务器地址或 Token 格式无效"
@@ -99,7 +102,7 @@ object CloudNotifyClient {
         } else {
             Update(target, false, 0L, "", 0L, 0L)
         }
-        enqueue(update)
+        enqueue(update, onResult = onResult)
     }
 
     /** Use the last queued enabled target, even if the module settings have already been cleared. */
@@ -116,13 +119,24 @@ object CloudNotifyClient {
         enqueue(Update(Target(endpoint, token), false, 0L, "", 0L, 0L), quiet = true)
     }
 
-    private fun enqueue(update: Update, quiet: Boolean = false) {
+    private fun enqueue(update: Update, quiet: Boolean = false, onResult: ((Boolean, String) -> Unit)? = null) {
         val now = SystemClock.elapsedRealtime()
-        if (update.samePlan(lastQueued) && now - lastQueuedAtMs < RESYNC_INTERVAL_MS) return
+        if (update.samePlan(lastQueued) && now - lastQueuedAtMs < RESYNC_INTERVAL_MS) {
+            // This runs after any matching in-flight POST on the same serial worker.
+            if (onResult != null) executor.execute {
+                if (update.samePlan(lastSuccessful)) onResult(true, "")
+                else onResult(false, lastError.ifBlank { "云端尚未确认计划" })
+            }
+            return
+        }
         lastQueued = update
         lastQueuedAtMs = now
         executor.execute {
-            val result = post(update.target.endpoint, update.target.token, scheduleBody(update))
+            val result = runCatching { post(update.target.endpoint, update.target.token, scheduleBody(update)) }
+                .getOrElse { TestResult(false, "云端请求失败") }
+            lastError = result.reason
+            if (!result.success) lastSuccessful = null
+            onResult?.invoke(result.success, result.reason)
             if (result.success) {
                 val isNew = !update.samePlan(lastSuccessful)
                 lastSuccessful = update

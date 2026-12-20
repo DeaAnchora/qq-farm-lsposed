@@ -27,7 +27,8 @@ class FreeformTest {
                 else -> data[args[0]] ?: args[1]
             }
         } as SharedPreferences
-        val cfg = FarmConfig(freeformOnClick = false, freeformAutoLaunch = true, freeformWindowStyle = "pin",
+        val cfg = FarmConfig(headlessOnClick = true, headlessOnAuto = true,
+            freeformOnClick = false, freeformAutoLaunch = true, freeformWindowStyle = "pin",
             freeformCorner = 4, freeformAutoClose = false, freeformLockPolicy = "always",
             freeformListenNotifications = true, freeformListenPackage = "example.push")
         cfg.writeTo(writer, includeCloud = false)

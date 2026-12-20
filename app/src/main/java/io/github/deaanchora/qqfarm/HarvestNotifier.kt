@@ -228,4 +228,69 @@ object HarvestNotifier {
             false
         }
     }
+
+    const val NOTIFY_ID_HEADLESS_PROGRESS = 1003
+    internal const val NOTIFY_ID_HEADLESS_RESULT = 1004
+    const val CHANNEL_HEADLESS_PROGRESS = "qqfarm_headless_progress"
+    const val CHANNEL_HEADLESS_RESULT = "qqfarm_headless_result"
+
+    internal fun cancelPatrolAction(c: Context): Notification.Action {
+        val cancel = PendingIntent.getService(c, NOTIFY_ID_HEADLESS_PROGRESS,
+            Intent(c, HeadlessPatrolService::class.java).setAction(HeadlessPatrolService.ACTION_CANCEL),
+            PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Action.Builder(null, "取消", cancel).build()
+    }
+
+    internal fun headlessProgress(c: Context): Notification {
+        c.getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL_HEADLESS_PROGRESS, "后台巡检进度", NotificationManager.IMPORTANCE_LOW).apply {
+                setSound(null, null); enableVibration(false)
+            })
+        val builder = Notification.Builder(c, CHANNEL_HEADLESS_PROGRESS)
+            .setSmallIcon(R.drawable.ic_harvest_notification).setOngoing(true).setOnlyAlertOnce(true)
+            .setContentTitle("QQ农牧场后台巡检中").setContentText("正在离屏静默运行，完成后自动推送结果")
+            .addAction(cancelPatrolAction(c))
+        if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        return builder.build()
+    }
+
+    internal fun postHeadlessResultNotification(c: Context, text: String,
+                                               title: String = "QQ农牧场后台巡检", failure: Boolean = false) {
+        runCatching {
+            val manager = c.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_HEADLESS_RESULT, "后台巡检结果",
+                NotificationManager.IMPORTANCE_HIGH))
+            val id = NOTIFY_ID_HEADLESS_RESULT
+            val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            val open = PendingIntent.getActivity(c, id, Intent(c, MainActivity::class.java), flags)
+            val window = PendingIntent.getActivity(c, id, FarmLaunchProxyActivity.intent(c, "result")
+                .putExtra("extra_force_freeform", true).putExtra("extra_skip_headless", true), flags)
+            val builder = Notification.Builder(c, CHANNEL_HEADLESS_RESULT)
+                .setSmallIcon(R.drawable.ic_harvest_notification).setAutoCancel(true).setContentIntent(open)
+                .setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
+                .addAction(Notification.Action.Builder(null, "小窗打开农场", window).build())
+            if (failure) {
+                val normal = PendingIntent.getActivity(c, id,
+                    Intent(Intent.ACTION_VIEW, Uri.parse(FARM_LAUNCH_URI)).setPackage(C.QQ_PKG), flags)
+                builder.addAction(Notification.Action.Builder(null, "点击打开农场", normal).build())
+            }
+            manager.notify(id, builder.build())
+        }.onFailure { Log.w(C.TAG, "Patrol notification: ${it.javaClass.simpleName}") }
+    }
+}
+
+internal fun formatHeadlessResult(summary: String, nextHarvestAt: Long, nextReason: String,
+                                  cloudEnabled: Boolean, cloudSynced: Boolean, cloudError: String,
+                                  localEnabled: Boolean): Pair<String, String> {
+    val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.ROOT).format(java.util.Date(nextHarvestAt))
+    val detail = if (nextReason.isBlank()) "" else "（$nextReason）"
+    val plan = when {
+        cloudEnabled && cloudSynced && nextHarvestAt > 0 -> "已预约下次云端提醒：$time$detail"
+        cloudEnabled && cloudSynced -> "已同步云端提醒：暂无待成熟计划"
+        cloudEnabled -> "云端提醒同步失败（${cloudError.ifBlank { "未知错误" }}）" +
+            if (localEnabled && nextHarvestAt > 0) "；已预约本地提醒：$time" else ""
+        localEnabled && nextHarvestAt > 0 -> "已预约下次本地提醒：$time$detail"
+        else -> "未开启下次收获提醒"
+    }
+    return "QQ农牧场后台巡检完成" to "本轮：${summary.ifBlank { "已完成巡检，暂无待处理操作" }}\n$plan"
 }
