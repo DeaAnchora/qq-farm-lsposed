@@ -402,6 +402,96 @@ function bootFarm(server, sandboxExtra) {
 const results = [];
 function test(name, fn) { results.push({ name, fn }); }
 
+class InnerAudioMock {
+    constructor() { this.raw = 0.6; this.writes = 0; this.plays = 0; }
+    get volume() { return this.raw; }
+    set volume(v) { this.writes++; this.raw = v; }
+    play() { this.plays++; return this.raw; }
+    destroy() { this.destroyed = true; }
+}
+
+test('headless boot silences inner audio but preserves logical gain, playback and destruction', () => {
+    const wx = { createInnerAudioContext: () => new InnerAudioMock() };
+    const { api, sandbox } = loadBot({ wx, __qqFarmHeadlessMute: true });
+    const ctx = wx.createInnerAudioContext();
+    assert.strictEqual(ctx.raw, 0);
+    assert.strictEqual(ctx.volume, 0.6);
+    ctx.volume = 0.34;
+    assert.strictEqual(ctx.raw, 0);
+    assert.strictEqual(ctx.volume, 0.34);
+    ctx.raw = 1;
+    assert.strictEqual(ctx.play(), 0);
+    assert.strictEqual(ctx.plays, 1);
+    assert.strictEqual(api.setHeadlessMute(false), false);
+    assert.strictEqual(sandbox.__qqFarmHeadlessMute, false);
+    assert.strictEqual(ctx.raw, 0.34);
+    ctx.volume = 0.9;
+    assert.strictEqual(api.setHeadlessMute(true), true);
+    assert.strictEqual(ctx.raw, 0);
+    ctx.destroy();
+    const count = ctx.writes;
+    api.setHeadlessMute(false);
+    assert(ctx.destroyed);
+    assert.strictEqual(ctx.writes, count);
+});
+
+test('foreground boot leaves game audio unchanged', () => {
+    const qq = { createInnerAudioContext: () => new InnerAudioMock() };
+    loadBot({ window: { qq } });
+    const ctx = qq.createInnerAudioContext();
+    assert.strictEqual(ctx.play(), 0.6);
+    assert.strictEqual(ctx.writes, 0);
+    ctx.volume = 0.4;
+    assert.strictEqual(ctx.play(), 0.4);
+});
+
+test('plain and nonconfigurable inner audio properties still allow playback', () => {
+    const qq = { createInnerAudioContext(configurable) {
+        return Object.defineProperty({ play() { return this.volume; } }, 'volume',
+            { configurable, writable: true, value: 0.7 });
+    } };
+    const { api } = loadBot({ __TT__GLOBAL__: { qq }, __qqFarmHeadlessMute: true });
+    const plain = qq.createInnerAudioContext(true), fixed = qq.createInnerAudioContext(false);
+    plain.volume = 2;
+    assert.strictEqual(plain.volume, 1);
+    assert.strictEqual(plain.play(), 0);
+    assert.strictEqual(fixed.play(), 0);
+    api.setHeadlessMute(false);
+    assert.strictEqual(plain.play(), 1);
+    assert.strictEqual(fixed.play(), 0.7);
+});
+
+test('WebAudio factory and constructors route through a reversible master gain', () => {
+    class WebAudio {
+        constructor() { this.real = this.destination = {}; }
+        createGain() { return { gain: {}, connect(target) { this.target = target; } }; }
+    }
+    const wx = { createWebAudioContext: () => new WebAudio() };
+    const { api, sandbox } = loadBot({ wx, AudioContext: WebAudio, webkitAudioContext: WebAudio,
+        __qqFarmHeadlessMute: true });
+    const contexts = [wx.createWebAudioContext(), new sandbox.AudioContext(), new sandbox.webkitAudioContext()];
+    for (const ctx of contexts) {
+        assert(ctx instanceof WebAudio);
+        assert.strictEqual(ctx.destination.target, ctx.real);
+        assert.strictEqual(ctx.destination.gain.value, 0);
+    }
+    api.setHeadlessMute(false);
+    contexts.forEach(ctx => assert.strictEqual(ctx.destination.gain.value, 1));
+    api.setHeadlessMute(true);
+    contexts.forEach(ctx => assert.strictEqual(ctx.destination.gain.value, 0));
+});
+
+test('WebAudio suspension fallback defers resume while muted', async () => {
+    const calls = [];
+    const wx = { createWebAudioContext: () => ({ suspend() { calls.push('stop'); }, resume() { calls.push('go'); } }) };
+    const { api } = loadBot({ wx, __qqFarmHeadlessMute: true });
+    const ctx = wx.createWebAudioContext();
+    await ctx.resume();
+    assert.deepStrictEqual(calls, ['stop']);
+    api.setHeadlessMute(false);
+    assert.deepStrictEqual(calls, ['stop', 'go']);
+});
+
 function findCalls(calls, method) { return calls.filter((c) => c.method === method); }
 
 const BRIDGE_TAG = '[QQFARM_BRIDGE]';

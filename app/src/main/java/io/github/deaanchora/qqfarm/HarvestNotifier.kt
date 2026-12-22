@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.util.Log
 import java.util.UUID
 import kotlin.math.abs
@@ -231,8 +232,10 @@ object HarvestNotifier {
 
     const val NOTIFY_ID_HEADLESS_PROGRESS = 1003
     internal const val NOTIFY_ID_HEADLESS_RESULT = 1004
+    internal const val NOTIFY_ID_HEADLESS_ISLAND_RESULT = 1005
     const val CHANNEL_HEADLESS_PROGRESS = "qqfarm_headless_progress"
     const val CHANNEL_HEADLESS_RESULT = "qqfarm_headless_result"
+    const val CHANNEL_HEADLESS_RECORD = "qqfarm_headless_record"
 
     internal fun cancelPatrolAction(c: Context): Notification.Action {
         val cancel = PendingIntent.getService(c, NOTIFY_ID_HEADLESS_PROGRESS,
@@ -255,20 +258,34 @@ object HarvestNotifier {
     }
 
     internal fun postHeadlessResultNotification(c: Context, text: String,
-                                               title: String = "QQ农牧场后台巡检", failure: Boolean = false) {
+                                               title: String = "QQ农牧场后台巡检", failure: Boolean = false,
+                                               quiet: Boolean = false) {
         runCatching {
             val manager = c.getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel(CHANNEL_HEADLESS_RESULT, "后台巡检结果",
-                NotificationManager.IMPORTANCE_HIGH))
+            val channel = if (quiet) {
+                NotificationChannel(CHANNEL_HEADLESS_RECORD, "后台巡检记录", NotificationManager.IMPORTANCE_LOW).apply {
+                    setSound(null, null)
+                    enableVibration(false)
+                    enableLights(false)
+                    setShowBadge(false)
+                }
+            } else {
+                NotificationChannel(CHANNEL_HEADLESS_RESULT, "后台巡检结果", NotificationManager.IMPORTANCE_HIGH)
+            }
+            manager.createNotificationChannel(channel)
             val id = NOTIFY_ID_HEADLESS_RESULT
             val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             val open = PendingIntent.getActivity(c, id, Intent(c, MainActivity::class.java), flags)
             val window = PendingIntent.getActivity(c, id, FarmLaunchProxyActivity.intent(c, "result")
                 .putExtra("extra_force_freeform", true).putExtra("extra_skip_headless", true), flags)
-            val builder = Notification.Builder(c, CHANNEL_HEADLESS_RESULT)
+            val builder = Notification.Builder(c, channel.id)
                 .setSmallIcon(R.drawable.ic_harvest_notification).setAutoCancel(true).setContentIntent(open)
                 .setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
                 .addAction(Notification.Action.Builder(null, "小窗打开农场", window).build())
+            if (quiet) {
+                builder.addExtras(Bundle().apply { putBoolean("miui.enableFloat", false) })
+                    .setOnlyAlertOnce(true)
+            }
             if (failure) {
                 val normal = PendingIntent.getActivity(c, id,
                     Intent(Intent.ACTION_VIEW, Uri.parse(FARM_LAUNCH_URI)).setPackage(C.QQ_PKG), flags)

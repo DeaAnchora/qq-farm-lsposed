@@ -228,8 +228,8 @@ class HeadlessPatrolService : Service() {
                 if (active !== this) return@post
                 try {
                     Log.i(C.TAG, "Patrol finished: cancelled=$cancel, closed=$clean, failure=$failure, island=$delivered")
-                    if (!cancel && !delivered && text != null) {
-                        HarvestNotifier.postHeadlessResultNotification(this, text, title, failure)
+                    if (!cancel && text != null) {
+                        HarvestNotifier.postHeadlessResultNotification(this, text, title, failure, quiet = delivered)
                     }
                 } finally {
                     clearSession()

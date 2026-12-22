@@ -6,6 +6,42 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class HeadlessPatrolTest {
+    @Test fun audioRequiresDedicatedDisplayOrLiveMatchingPatrol() {
+        val name = HeadlessDisplayHelper.VIRTUAL_DISPLAY_NAME
+        fun check(id: Int?, label: String?, patrol: Int?, start: Long = 1L) =
+            HeadlessAudioMute.isHeadlessDisplay(id, label, patrol, start, 180_001L)
+        assertFalse(check(null, name, 7, 2L))
+        assertFalse(check(0, name, 0, 2L))
+        assertTrue(check(7, name, null))
+        assertFalse(check(7, "external", null))
+        assertFalse(check(7, "external", 8, 2L))
+        assertTrue(check(7, "external", 7, 2L))
+        assertFalse(check(7, "external", 7))
+    }
+
+    @Test fun audioTransitionsCombineDisplayAndSessionWithoutDuplicates() {
+        val events = mutableListOf<Boolean>()
+        val state = MuteState { events.add(it) }
+        state.display(7, true)
+        state.setHeadlessSession(true)
+        state.display(8, false)
+        assertTrue(state.shouldMute())
+        state.setHeadlessSession(false)
+        state.setHeadlessSession(false)
+        assertEquals(listOf(true, false), events)
+        state.setHeadlessSession(true)
+        state.display(7, true)
+        state.display(0, true)
+        assertFalse(state.shouldMute())
+        state.clear()
+        state.display(7, true)
+        state.setHeadlessSession(true)
+        state.clear()
+        state.clear()
+        assertFalse(state.shouldMute())
+        assertEquals(listOf(true, false, true, false, true, false), events)
+    }
+
     @get:Rule val temp = TemporaryFolder()
 
     @Test fun freezeFilesIncludeUidAndAllDirectPids() {
@@ -115,19 +151,27 @@ class HeadlessPatrolTest {
     }
 
     @Test fun islandProtocolAndTimeoutUnits() {
+        assertEquals(3, setOf(
+            HarvestNotifier.NOTIFY_ID_HEADLESS_PROGRESS,
+            HarvestNotifier.NOTIFY_ID_HEADLESS_RESULT,
+            HarvestNotifier.NOTIFY_ID_HEADLESS_ISLAND_RESULT
+        ).size)
         for (mode in listOf("starting", "launching", "running", "done", "error")) {
             val result = mode == "done" || mode == "error"
             val payload = IslandPayload(mode, "状态", "内容\n\"详情\"")
+            val expectedMs = if (result) 12_000L else 120_000L
+            assertEquals(expectedMs, payload.timeoutMs)
+            assertEquals(expectedMs, payload.islandTimeoutMs)
             val params = payload.focusParams()["param_v2"] as Map<*, *>
             assertEquals(1, params["protocol"])
             assertEquals(false, params["enableFloat"])
             assertEquals(false, params["islandFirstFloat"])
-            assertEquals(if (result) 3L else 2L, params["timeout"])
+            assertEquals(if (result) 1L else 2L, params["timeout"])
             val base = params["baseInfo"] as Map<*, *>
             assertEquals(payload.detail, base["content"])
             assertFalse(base.containsKey("subTitle"))
             val island = params["param_island"] as Map<*, *>
-            assertEquals(if (result) 15L else 120L, island["islandTimeout"])
+            assertEquals(if (result) 12L else 120L, island["islandTimeout"])
             val big = island["bigIslandArea"] as Map<*, *>
             val right = big["imageTextInfoRight"] as Map<*, *>
             assertEquals(mapOf("title" to payload.pill), right["textInfo"])

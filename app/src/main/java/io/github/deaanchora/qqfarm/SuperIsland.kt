@@ -41,8 +41,8 @@ internal data class IslandPayload(
 ) {
     init { require(mode in setOf("starting", "launching", "running", "done", "error", "cancel")) }
     val result get() = mode == "done" || mode == "error"
-    val timeoutMs get() = if (result) 180_000L else 120_000L
-    val islandTimeoutMs get() = if (result) 15_000L else 120_000L
+    val timeoutMs get() = if (result) 12_000L else 120_000L
+    val islandTimeoutMs get() = if (result) 12_000L else 120_000L
 
     // Keep the complete wire structure testable without Android's JSONObject stub.
     fun focusParams(timeout: Long = timeoutMs, islandTimeout: Long = islandTimeoutMs): Map<String, Any> {
@@ -213,7 +213,7 @@ internal class SuperIsland(private val context: Context) {
         if (manager.getNotificationChannel(NATIVE_CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val notification = payload.notification(context, NATIVE_CHANNEL)
         if (Thread.currentThread().isInterrupted || (finished && !payload.result)) return false
-        manager.notify(if (payload.result) HarvestNotifier.NOTIFY_ID_HEADLESS_RESULT
+        manager.notify(if (payload.result) HarvestNotifier.NOTIFY_ID_HEADLESS_ISLAND_RESULT
             else HarvestNotifier.NOTIFY_ID_HEADLESS_PROGRESS, notification)
         return true
     }

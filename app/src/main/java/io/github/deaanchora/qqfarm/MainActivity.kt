@@ -311,6 +311,11 @@ class MainActivity : Activity() {
             android.provider.Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
                 .orEmpty().split(':').any { ComponentName.unflattenFromString(it) == listenerComponent }
         }
+        findViewById<TextView>(R.id.headless_status).setText(when (rootAccess) {
+            null -> R.string.headless_checking
+            true -> R.string.headless_ready
+            false -> R.string.headless_missing
+        })
         findViewById<TextView>(R.id.ff_status).text = buildString {
             val hyper = WindowLauncher.isHyperOsOrMiui()
             append(getString(when {
@@ -320,8 +325,12 @@ class MainActivity : Activity() {
                 else -> R.string.ff_yes
             }))
             if (!hyper && rootAccess == true) append(getString(R.string.ff_other_root))
-            if (listen) append("\n" + getString(if (granted) R.string.ff_granted else R.string.ff_denied))
         }
+        findViewById<TextView>(R.id.ff_listener_status).setText(when {
+            !listen -> R.string.ff_listener_off
+            granted -> R.string.ff_granted
+            else -> R.string.ff_denied
+        })
     }
 
     private fun setupListeners() {

@@ -390,12 +390,13 @@ class GameOverlayController(private val activity: Activity) {
         quickRows = vertical()
         quickScroll.addView(quickRows, FrameLayout.LayoutParams(match, wrap))
         panelBody.append(quickScroll, gap = 4)
-        swSmartSchedule = addSwitch("定时：按成熟时间自动执行") { checked ->
+        addQuickGroup("调度与提醒")
+        swSmartSchedule = addSwitch("按成熟时间自动执行") { checked ->
             val c = GameHooks.currentConfig()
             c.smartSchedule = checked
             GameHooks.saveAndPush(c)
         }
-        swNotifyOnHarvest = addSwitch("通知：成熟时发系统通知提醒") { checked ->
+        swNotifyOnHarvest = addSwitch("成熟时发系统通知提醒") { checked ->
             if (checked && !ConfigStore.readFromModule().notifyOnHarvest) {
                 swNotifyOnHarvest.setCheckedSilently(false)
                 Toast.makeText(activity, "请先在模块设置中开启本地收获提醒", Toast.LENGTH_SHORT).show()
@@ -414,20 +415,24 @@ class GameOverlayController(private val activity: Activity) {
         swAutoRefreshUi = addSwitch("操作后自动刷新游戏画面") { checked ->
             GameHooks.saveAndPush(GameHooks.currentConfig().copy(autoRefreshUi = checked))
         }
-        swFarmHarvest = addSwitch("农场：自动收菜/铲枯/补种") { checked ->
+
+        addQuickGroup("农场打理")
+        swFarmHarvest = addSwitch("自动收菜 / 铲枯 / 补种") { checked ->
             val c = GameHooks.currentConfig()
             c.harvest = checked
             c.removeDead = checked
             c.plant = checked
             GameHooks.saveAndPush(c)
         }
-        swFarmCare = addSwitch("农场：浇水/除草/捉虫") { checked ->
+        swFarmCare = addSwitch("自动浇水 / 除草 / 捉虫") { checked ->
             val c = GameHooks.currentConfig(); c.care = checked; GameHooks.saveAndPush(c)
         }
-        swFarmTask = addSwitch("农场：每日任务与宝箱") { checked ->
+        swFarmTask = addSwitch("农场每日任务与宝箱") { checked ->
             val c = GameHooks.currentConfig(); c.farmDailyTask = checked; GameHooks.saveAndPush(c)
         }
-        swRanch = addSwitch("牧场：收获/补养/添草/自动清扫牧场") { checked ->
+
+        addQuickGroup("牧场打理")
+        swRanch = addSwitch("收获 / 补养 / 添草 / 自动清扫") { checked ->
             val c = GameHooks.currentConfig()
             c.ranchHarvest = checked
             c.ranchPlace = checked
@@ -436,14 +441,16 @@ class GameOverlayController(private val activity: Activity) {
             c.ranchEnabled = checked || c.ranchDailyTask
             GameHooks.saveAndPush(c)
         }
-        swRanchTask = addSwitch("牧场：每日任务") { checked ->
+        swRanchTask = addSwitch("牧场每日任务") { checked ->
             val c = GameHooks.currentConfig()
             c.ranchDailyTask = checked
             c.ranchEnabled = checked || c.ranchHarvest || c.ranchPlace || c.ranchFeed || c.ranchCleanStroke
             GameHooks.saveAndPush(c)
         }
 
-        swWelfare = addSwitch("福利：商城每日/首分/神秘商人") { checked ->
+
+        addQuickGroup("福利与好友")
+        swWelfare = addSwitch("商城每日 / 首分 / 神秘商人") { checked ->
             val c = GameHooks.currentConfig()
             c.mallDailyFree = checked
             c.dailyShare = checked
@@ -451,13 +458,13 @@ class GameOverlayController(private val activity: Activity) {
             GameHooks.saveAndPush(c)
         }
 
-        swClaimMail = addSwitch("福利：自动领取邮件奖励") { checked ->
+        swClaimMail = addSwitch("自动领取邮件奖励") { checked ->
             val c = GameHooks.currentConfig()
             c.claimMail = checked
             GameHooks.saveAndPush(c)
         }
 
-        swFriendSteal = addSwitch("好友：自动收取可偷作物/产物") { checked ->
+        swFriendSteal = addSwitch("好友可偷作物与产物") { checked ->
             val c = GameHooks.currentConfig()
             c.friendSteal = checked
             GameHooks.saveAndPush(c)
@@ -503,8 +510,13 @@ class GameOverlayController(private val activity: Activity) {
         }
     }
 
+    private fun addQuickGroup(title: String) {
+        val gap = if (quickRows.childCount == 0) 2 else 10
+        quickRows.append(label(title, 10.5f, palette.textTertiary, bold = true), gap = gap)
+    }
+
     private fun addSwitch(text: String, onChange: (Boolean) -> Unit): ToggleRow {
-        if (quickRows.childCount > 0) quickRows.append(View(activity).apply {
+        if (quickRows.getChildAt(quickRows.childCount - 1) is ToggleRow) quickRows.append(View(activity).apply {
             setBackgroundColor(palette.divider)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, dp(1))

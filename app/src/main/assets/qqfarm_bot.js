@@ -19,7 +19,7 @@
     if (!G) { return; }
     if (G.__qqFarmAuto && G.__qqFarmAuto.__installed____) { return; }
 
-    var BOT_VERSION = '1.0.9';
+    var BOT_VERSION = '1.0.10';
     var BRIDGE_TAG = '[QQFARM_BRIDGE]';
 
     // ---------------------------------------------------------------------
@@ -1257,6 +1257,175 @@
                 if (tries > 600 || state.systemWrapped) { clearInterval(timer); }
             }, 100);
         } catch (e) { }
+    }
+
+    // Runtime only: never write the game's saved sound preferences.
+    state.headlessMuted = !!G.__qqFarmHeadlessMute;
+    var audioRecords = new WeakMap();
+    var audioRefs = [];
+    var weakAudio = typeof WeakRef === 'function';
+
+    function visitAudio(apply) {
+        audioRefs = audioRefs.filter(function (ref) {
+            var ctx = weakAudio ? ref.deref() : ref;
+            var record = ctx && audioRecords.get(ctx);
+            if (!record) return false;
+            if (apply) { try { record(); } catch (_) {} }
+            return true;
+        });
+    }
+
+    function rememberAudio(ctx, apply) {
+        audioRecords.set(ctx, apply);
+        if (audioRefs.length >= 256) {
+            visitAudio(false);
+            if (!weakAudio && audioRefs.length >= 256) audioRefs.shift();
+        }
+        audioRefs.push(weakAudio ? new WeakRef(ctx) : ctx);
+        if (state.headlessMuted) apply();
+    }
+
+    function replaceAudioMethod(obj, key, make) {
+        try {
+            var original = obj[key];
+            if (typeof original !== 'function' || original.__qqFarmAudioWrapped) return false;
+            var wrapped = make(original);
+            wrapped.__qqFarmAudioWrapped = true;
+            var desc = Object.getOwnPropertyDescriptor(obj, key);
+            if (desc && !desc.configurable) obj[key] = wrapped;
+            else Object.defineProperty(obj, key, { configurable: true, writable: true,
+                enumerable: !!(desc && desc.enumerable), value: wrapped });
+            return obj[key] === wrapped;
+        } catch (_) { return false; }
+    }
+
+    function forgetOn(ctx, method) {
+        replaceAudioMethod(ctx, method, function (original) {
+            return function () {
+                audioRecords.delete(ctx);
+                visitAudio(false);
+                return original.apply(this, arguments);
+            };
+        });
+    }
+
+    function trackInner(ctx) {
+        var desc, owner = ctx;
+        while (owner && !desc) {
+            desc = Object.getOwnPropertyDescriptor(owner, 'volume');
+            owner = Object.getPrototypeOf(owner);
+        }
+        function clamp(value) {
+            value = Number(value);
+            return isFinite(value) ? Math.min(1, Math.max(0, value)) : 1;
+        }
+        var logical = 1;
+        try { logical = clamp(desc && desc.get ? desc.get.call(ctx) : ctx.volume); } catch (_) {}
+        var raw = logical, intercepted = false, playing = false;
+        function apply() {
+            raw = state.headlessMuted ? 0 : logical;
+            try {
+                if (desc && desc.set) desc.set.call(ctx, raw);
+                else if (!intercepted) ctx.volume = raw;
+            } catch (_) {}
+        }
+        try {
+            Object.defineProperty(ctx, 'volume', {
+                configurable: true, enumerable: !desc || desc.enumerable,
+                get: function () { return playing && !(desc && desc.set) ? raw : logical; },
+                set: function (value) { logical = clamp(value); apply(); }
+            });
+            intercepted = true;
+        } catch (_) {}
+        replaceAudioMethod(ctx, 'play', function (original) {
+            return function () {
+                if (state.headlessMuted) apply();
+                playing = true;
+                try { return original.apply(this, arguments); }
+                finally { playing = false; }
+            };
+        });
+        forgetOn(ctx, 'destroy');
+        rememberAudio(ctx, apply);
+    }
+
+    function trackWeb(ctx) {
+        var gain, destination;
+        try {
+            destination = ctx.destination;
+            gain = ctx.createGain();
+            gain.gain.value = state.headlessMuted ? 0 : 1;
+            gain.connect(destination);
+            Object.defineProperty(ctx, 'destination', { configurable: true, value: gain });
+        } catch (_) {
+            try { if (gain) gain.disconnect(); } catch (_) {}
+            gain = null;
+        }
+        forgetOn(ctx, 'close');
+        if (gain) {
+            rememberAudio(ctx, function () { gain.gain.value = state.headlessMuted ? 0 : 1; });
+            return;
+        }
+        if (typeof ctx.suspend !== 'function' || typeof ctx.resume !== 'function') return;
+        var resume = ctx.resume, suspended = false, pending = false;
+        replaceAudioMethod(ctx, 'resume', function (original) {
+            return function () {
+                if (!state.headlessMuted) return original.apply(this, arguments);
+                pending = true;
+                return Promise.resolve();
+            };
+        });
+        rememberAudio(ctx, function () {
+            var result;
+            if (state.headlessMuted && !suspended) {
+                pending = ctx.state !== 'suspended';
+                suspended = true;
+                result = ctx.suspend();
+            } else if (!state.headlessMuted && suspended) {
+                suspended = false;
+                if (pending) result = resume.call(ctx);
+            }
+            if (result && result.catch) result.catch(function () {});
+        });
+    }
+
+    function audioFactory(track, constructor) {
+        return function (original) {
+            function wrapped() {
+                var ctx = constructor && new.target ? Reflect.construct(original, arguments,
+                    new.target === wrapped ? original : new.target) : original.apply(this, arguments);
+                try { if (ctx && !audioRecords.has(ctx)) track(ctx); } catch (_) {}
+                return ctx;
+            }
+            if (constructor) {
+                wrapped.prototype = original.prototype;
+                Object.setPrototypeOf(wrapped, original);
+            }
+            return wrapped;
+        };
+    }
+
+    function hookAudioApis() {
+        [G, G.window, G.__TT__GLOBAL__].forEach(function (root) {
+            if (!root) return;
+            ['wx', 'qq'].forEach(function (name) {
+                try {
+                    var host = root[name];
+                    if (!host) return;
+                    replaceAudioMethod(host, 'createInnerAudioContext', audioFactory(trackInner));
+                    replaceAudioMethod(host, 'createWebAudioContext', audioFactory(trackWeb));
+                } catch (_) {}
+            });
+        });
+        replaceAudioMethod(G, 'AudioContext', audioFactory(trackWeb, true));
+        replaceAudioMethod(G, 'webkitAudioContext', audioFactory(trackWeb, true));
+    }
+
+    function setHeadlessMute(muted) {
+        state.headlessMuted = !!muted;
+        G.__qqFarmHeadlessMute = state.headlessMuted;
+        visitAudio(true);
+        return state.headlessMuted;
     }
 
     function hookWxSocket() {
@@ -3067,6 +3236,7 @@
         version: BOT_VERSION,
         getDiagnostics: getDiagnostics,
         updateConfig: updateConfig,
+        setHeadlessMute: setHeadlessMute,
         runOnce: function (reason) { return runOnce(reason || 'manual'); },
         startLoop: function () { return startLoop(false); },
         stopLoop: function () { return stopLoop('手动'); },
@@ -3095,10 +3265,12 @@
     state.bootedAt = ts();
     installSystemHook();
     hookWxSocket();
+    hookAudioApis();
 
     var autoStarted = false;
     var heartbeatTick = 0;
     function heartbeat() {
+        hookAudioApis();
         if (!state.wxSocket) { hookWxSocket(); }
         try {
             if (!state.netControl) { getNetControl(); }

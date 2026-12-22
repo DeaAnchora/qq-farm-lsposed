@@ -44,6 +44,8 @@ object GameHooks {
     @Volatile
     private var activity: Activity? = null
 
+    internal fun isCurrentActivity(act: Activity) = activity === act
+
     @Volatile
     private var overlay: GameOverlayController? = null
 
@@ -119,6 +121,7 @@ object GameHooks {
     private fun installFrameworkListeners() {
         if (frameworkHooked) return
         frameworkHooked = true
+        HeadlessAudioMute.installHooks()
 
         // a) Application.onCreate 之前：Tinker 已完成 ClassLoader 替换
         try {
@@ -249,6 +252,7 @@ object GameHooks {
                         try {
                             val act = param.thisObject as? Activity ?: return
                             if (act !== activity) return
+                            HeadlessAudioMute.clear()
                             activity = null
                             hideOverlay()
                             LogBus.add("info", "游戏 Activity 已销毁：${act.javaClass.simpleName}")
@@ -295,10 +299,17 @@ object GameHooks {
     internal fun displayId(act: Activity): Int? = if (android.os.Build.VERSION.SDK_INT >= 30)
         act.display?.displayId else act.windowManager.defaultDisplay?.displayId
 
+    @Suppress("DEPRECATION")
+    internal fun displayName(act: Activity): String? = runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= 30) act.display?.name
+        else act.windowManager.defaultDisplay?.name
+    }.getOrNull()
+
     private fun isVirtualDisplay(act: Activity) = displayId(act)?.let { it != android.view.Display.DEFAULT_DISPLAY } == true
 
     private fun handleGameActivity(act: Activity, source: String) {
         try {
+            HeadlessAudioMute.updateForActivity(act)
             installForClassLoader(act.javaClass.classLoader, source)
             installForClassLoader(act.classLoader, source)
             activity = act
@@ -354,6 +365,7 @@ object GameHooks {
                         val container = args.getOrNull(1) as? ViewGroup
                         ScriptBridge.attachContext(act.applicationContext)
                         activity = act
+                        HeadlessAudioMute.updateForActivity(act)
                         refreshFarmState(param.thisObject, "onRuntimeAttachActivity")
                         if (farmActive) {
                             HarvestNotifyBridge.entered(act)
@@ -413,6 +425,7 @@ object GameHooks {
     private fun activateFarm(reason: String) {
         if (!farmActive) {
             farmActive = true
+            activity?.let { HeadlessAudioMute.updateForActivity(it) }
             BridgeState.farmRuntimeActive = true
             LogBus.add("info", "检测到《QQ经典农场》(appId=${C.FARM_APPID}, $reason)")
             BridgeState.notifyChanged()
@@ -472,6 +485,7 @@ object GameHooks {
     }
 
     private fun handleRuntimeDestroy() {
+        HeadlessAudioMute.clear()
         preloadFinished = false
         farmActive = false
         BridgeState.farmRuntimeActive = false

@@ -63,6 +63,10 @@ object HarvestNotifyBridge {
             fun accept(token: Long?, background: Boolean, via: String) {
                 XposedBridge.log("[${C.TAG}] ENTER reply: via=$via token=$token headless=$background display=$display task=$id")
                 if (token == null || !GameHooks.farmActive || !FreeformRules.live(System.currentTimeMillis(), token, 180_000)) return
+                // An asynchronous patrol reply must not re-mute a reused foreground runtime.
+                if (activity.isDestroyed || activity.isFinishing || !GameHooks.isCurrentActivity(activity)) return
+                if (background && (display <= 0 || GameHooks.displayId(activity) != display)) return
+                HeadlessAudioMute.setHeadlessSession(background)
                 val alreadyActive = synchronized(this@HarvestNotifyBridge) {
                     val same = session == token && task == id
                     headless = background
@@ -125,6 +129,7 @@ object HarvestNotifyBridge {
     }
 
     @Synchronized fun resetCycle() {
+        HeadlessAudioMute.setHeadlessSession(false)
         session = 0
         headless = false
         loopbackEndpoint = null

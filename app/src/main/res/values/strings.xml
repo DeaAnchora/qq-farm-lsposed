@@ -11,13 +11,13 @@
     <string name="harvest_notify_section">收获提醒</string>
     <string name="notify_on_harvest">收获到期提醒通知（点击直达农场）</string>
     <string name="test_harvest_notification">测试收获通知</string>
-    <string name="open_qq_farm">直接打开QQ农场</string>
+    <string name="open_qq_farm">直接打开 QQ 农场</string>
     <string name="test_notify_sent">测试通知已发出，点击通知即可打开农场</string>
     <string name="notify_permission_missing">未能发送通知，请在系统设置中允许农牧场收获提醒</string>
     <string name="open_farm_failed">无法打开QQ农场，请检查QQ是否已安装或更新</string>
     <string name="harvest_notify_status">收获提醒：%1$s\n通知权限：%2$s\n精确闹钟：%3$s\n下次提醒：%4$s</string>
 
-    <string name="cloud_notify_eyebrow">CLOUD PUSH</string>
+    <string name="local_notify_title">本地系统通知</string>
     <string name="cloud_notify_title">云端定时推送（免后台保活）</string>
     <string name="cloud_notify_enabled">启用云端定时推送</string>
     <string name="cloud_notify_description">开启后可将收获时间同步到自建推送服务器（如 Cloudflare Worker）定时提醒。关闭上方本地提醒后，模块不再需要后台保活或闹钟权限。</string>
@@ -75,7 +75,7 @@
         <item>使用指定种子 ID</item>
     </string-array>
     <string name="ff_eyebrow">HYPEROS FREEFORM</string>
-    <string name="ff_title">HyperOS 小窗与自动执行</string>
+    <string name="ff_title">HyperOS 小窗模式</string>
     <string name="ff_yes">已检测到 HyperOS · 正在检测 Root 权限</string>
     <string name="ff_root_ready">已检测到 HyperOS · Root 小窗控制已就绪</string>
     <string name="ff_root_missing">已检测到 HyperOS · 未授予 Root（HyperOS 4 / Android 17 需在 KernelSU/Magisk 中为本模块开启超级用户权限以直接拉起并缩小/关闭小窗）</string>
@@ -85,9 +85,14 @@
     <string name="ff_denied">通知使用权：未授权</string>
     <string name="ff_click">点击通知时以小窗模式打开 QQ 农场</string>
     <string name="ff_auto">收到提醒时自动拉起并执行任务</string>
+    <string name="headless_eyebrow">BACKGROUND PATROL</string>
+    <string name="headless_title">后台静默巡检</string>
+    <string name="headless_checking">正在检测后台巡检所需的 Root 权限…</string>
+    <string name="headless_ready">Root 已授权 · 离屏巡检与自动静音已就绪</string>
+    <string name="headless_missing">未授予 Root 权限，无法使用后台静默巡检。</string>
     <string name="headless_click">点击收获通知时优先后台巡检</string>
     <string name="headless_auto">收到云端/收获通知后自动后台巡检（含锁屏）</string>
-    <string name="headless_hint">需 Root；点击或收到云端/本地提醒时可直接离屏静默巡检（无需开启自动小窗），巡检完成同步下次提醒后推送结果（HyperOS 优先通过超级岛展示）。为确保从最近任务移除后仍能可靠唤醒，建议在 HyperOS 中允许本模块自启动，并将省电策略设为无限制。</string>
+    <string name="headless_hint">需要 Root，无需开启自动小窗。离屏巡检时自动静音，不打断音乐播放。HyperOS 优先通过超级岛展示进度与结果。建议允许模块自启动，并将省电策略设为无限制。</string>
     <string name="headless_test">测试后台巡检</string>
     <string name="headless_root">测试后台巡检需要 Root 权限</string>
     <string name="headless_failed">无法启动后台巡检</string>
@@ -95,11 +100,14 @@
     <string name="ff_corner">迷你小窗停靠角落</string>
     <string name="ff_close">自动任务完成后自动关闭小窗</string>
     <string name="ff_lock">锁屏时收到自动通知</string>
+    <string name="ext_trigger_eyebrow">EXTERNAL TRIGGER</string>
+    <string name="ext_trigger_title">外部推送兼容</string>
+    <string name="ff_listener_off">通用通知监听已关闭</string>
     <string name="ff_listen">启用通用通知监听（兼容其他推送软件）</string>
-    <string name="ff_hint">Pocket Notify 广播唤醒无需启用通用监听，默认无常驻服务。部分后台启动及窗口操作需要 Root 授权。</string>
+    <string name="ff_hint">Pocket Notify 通过广播唤醒，无需开启监听。使用其他推送应用时，可开启监听并授予通知使用权，触发后台巡检或自动小窗。</string>
     <string name="ff_pkg">其他推送应用包名（可选）</string>
     <string name="ff_test">测试小窗打开</string>
-    <string name="ff_settings">通知使用权</string>
+    <string name="ff_settings">打开通知使用权设置</string>
     <string name="ff_missing">系统未提供通知使用权设置入口。</string>
     <string-array name="ff_style_entries">
         <item>角落迷你小窗（推荐）</item>
@@ -120,5 +128,8 @@
     <string name="ranch_clean">自动清扫牧场</string>
     <string name="scope_note">默认仅操作自家农牧场；开启好友收取后将按随机延迟收取可偷好友的作物与产物，请自行评估风控风险。</string>
     <string name="claim_mail">自动领取邮件奖励</string>
-    <string name="friend_steal">好友：自动收取可偷农场作物与牧场产物（默认关闭）</string>
+    <string name="friend_eyebrow">FRIEND INTERACTION</string>
+    <string name="friend_title">好友互动</string>
+    <string name="friend_steal_hint">每轮农场与牧场各最多访问 20 位可偷好友，不参与自家成熟提醒；开启前请自行评估风控风险。</string>
+    <string name="friend_steal">自动收取可偷农场作物与牧场产物（默认关闭）</string>
 </resources>

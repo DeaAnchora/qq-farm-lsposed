@@ -102,6 +102,7 @@ internal object DisplayTasks {
 
 /** Standalone app_process entry point. No application or hook runtime is required. */
 object HeadlessDisplayHelper {
+    internal const val VIRTUAL_DISPLAY_NAME = "qqfarm_bg"
     @Volatile private var patrolEnded = false
 
     private fun report(message: String) {
@@ -129,7 +130,7 @@ object HeadlessDisplayHelper {
         val touch = group or 64 or 256
         for (flags in intArrayOf(touch or 4096 or 16384 or 65536, touch, group, basic)) {
             try {
-                manager.createVirtualDisplay("qqfarm_bg", w, h, dpi, reader.surface, flags)?.let { return it }
+                manager.createVirtualDisplay(VIRTUAL_DISPLAY_NAME, w, h, dpi, reader.surface, flags)?.let { return it }
             } catch (_: SecurityException) {
                 continue
             } catch (_: IllegalArgumentException) {

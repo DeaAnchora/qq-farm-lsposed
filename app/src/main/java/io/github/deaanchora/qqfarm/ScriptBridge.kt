@@ -141,6 +141,7 @@ object ScriptBridge {
         }
         val wrapped = buildString {
             append("try{\n")
+            append("try{globalThis.__qqFarmHeadlessMute=${HeadlessAudioMute.shouldMute()};}catch(_){}\n")
             append(js)
             append("\n}catch(e){try{")
             append(JS_EMIT_EXPR)
@@ -153,9 +154,15 @@ object ScriptBridge {
             LogBus.add("info", "已向 MAIN 脚本引擎注入自动化核心（$reason）")
             // 立即推送当前配置
             pushConfig(ConfigStore.resolveForGame(appContext))
+            pushHeadlessMute(HeadlessAudioMute.shouldMute())
         } else {
             XposedBridge.log("[${C.TAG}] evaluateJs 调用失败，稍后重试 ($reason, attempt=$injectAttempts)")
         }
+    }
+
+    fun pushHeadlessMute(muted: Boolean) {
+        if (!v8Ready || mainRuntime == null || !injected) return
+        evaluate("try{globalThis.__qqFarmHeadlessMute=$muted;globalThis.__qqFarmAuto.setHeadlessMute($muted);}catch(_){}")
     }
 
     fun isInjected(): Boolean = injected
