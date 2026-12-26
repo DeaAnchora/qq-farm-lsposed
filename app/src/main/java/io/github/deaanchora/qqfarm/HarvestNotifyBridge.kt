@@ -142,6 +142,23 @@ object HarvestNotifyBridge {
         if (session > 0) freshSummary = text
     }
 
+    internal fun sendActivityReportLoopback(json: String): Boolean {
+        fun trySend(port: Int, secret: String): Boolean {
+            val req = org.json.JSONObject()
+                .put("op", "activity_report")
+                .put("secret", secret)
+                .put("activities_json", json)
+            val resp = PatrolLoopback.send(port, req)
+            return resp?.optBoolean("ok") == true
+        }
+        val cached = loopbackEndpoint
+        if (cached != null && trySend(cached.first, cached.second)) return true
+        val ipcInfo = ConfigStore.readPatrolIpc() ?: return false
+        if (!FreeformRules.live(System.currentTimeMillis(), ipcInfo.session, 180_000L)) return false
+        if (cached != null && cached.first == ipcInfo.port && cached.second == ipcInfo.secret) return false
+        return trySend(ipcInfo.port, ipcInfo.secret)
+    }
+
     /** Claim completion before enqueuing the POST so even an immediate callback belongs to this cycle. */
     @Synchronized fun progress(context: Context?, busy: Boolean, known: Boolean, text: String, next: Long,
                                reason: String, cfg: FarmConfig): ((Boolean, String) -> Unit)? {

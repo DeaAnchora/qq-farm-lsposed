@@ -82,6 +82,7 @@
                 <action android:name="io.github.deaanchora.qqfarm.ACTION_FARM_CYCLE_DONE" />
                 <action android:name="io.github.deaanchora.qqfarm.ACTION_SYNC_HARVEST" />
                 <action android:name="io.github.deaanchora.qqfarm.ACTION_FIRE_HARVEST" />
+                <action android:name="io.github.deaanchora.qqfarm.ACTION_REPORT_ACTIVITIES" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />

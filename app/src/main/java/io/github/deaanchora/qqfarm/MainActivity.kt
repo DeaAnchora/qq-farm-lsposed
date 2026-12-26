@@ -66,6 +66,8 @@ class MainActivity : Activity() {
     private lateinit var swMallDailyFree: Switch
     private lateinit var swDailyShare: Switch
     private lateinit var swMysteryShop: Switch
+    private lateinit var switchRareShop: Switch
+    private lateinit var switchAutoActivity: Switch
     private lateinit var swClaimMail: Switch
     private lateinit var swFriendSteal: Switch
 
@@ -177,6 +179,8 @@ class MainActivity : Activity() {
         swMallDailyFree = findViewById(R.id.swMallDailyFree)
         swDailyShare = findViewById(R.id.swDailyShare)
         swMysteryShop = findViewById(R.id.swMysteryShop)
+        switchRareShop = findViewById(R.id.switchRareShop)
+        switchAutoActivity = findViewById(R.id.switchAutoActivity)
         swClaimMail = findViewById(R.id.swClaimMail)
         swFriendSteal = findViewById(R.id.swFriendSteal)
         etDelayMin = findViewById(R.id.etDelayMin)
@@ -244,6 +248,7 @@ class MainActivity : Activity() {
         }
 
         findViewById<TextView>(R.id.versionBadge).stylePorcelainVersionBadge(palette)
+        bindHiddenUnlock(R.id.versionBadge) { startActivity(android.content.Intent(this, AboutActivity::class.java)) }
         statusText.setPaddingRelative(palette.dp(12), palette.dp(5), palette.dp(12), palette.dp(5))
         sbInterval.apply {
             progressTintList = null
@@ -614,6 +619,8 @@ class MainActivity : Activity() {
         swMallDailyFree.isChecked = cfg.mallDailyFree
         swDailyShare.isChecked = cfg.dailyShare
         swMysteryShop.isChecked = cfg.mysteryShop
+        switchRareShop.isChecked = cfg.rareShop
+        switchAutoActivity.isChecked = cfg.autoActivity
         swClaimMail.isChecked = cfg.claimMail
         swFriendSteal.isChecked = cfg.friendSteal
 
@@ -630,7 +637,7 @@ class MainActivity : Activity() {
         val seedId = if (seedText.isEmpty()) 0L else (seedText.toLongOrNull() ?: 0L)
         val idx = spStrategy.selectedItemPosition.coerceIn(0, 2)
 
-        return FarmConfig(
+        return ConfigStore.loadInApp(this).copy(
             enabled = swEnabled.isChecked,
             smartSchedule = swSmartSchedule.isChecked,
             notifyOnHarvest = swNotifyOnHarvest.isChecked,
@@ -669,6 +676,8 @@ class MainActivity : Activity() {
             mallDailyFree = swMallDailyFree.isChecked,
             dailyShare = swDailyShare.isChecked,
             mysteryShop = swMysteryShop.isChecked,
+            rareShop = switchRareShop.isChecked,
+            autoActivity = switchAutoActivity.isChecked,
             claimMail = swClaimMail.isChecked,
             friendSteal = swFriendSteal.isChecked,
             delayMin = delayMin.coerceIn(0, 20000),

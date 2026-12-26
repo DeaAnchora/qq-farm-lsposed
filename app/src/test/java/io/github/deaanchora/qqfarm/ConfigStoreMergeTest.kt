@@ -17,12 +17,56 @@ class ConfigStoreMergeTest {
     )
     private val legacy = mapOf(K.ERROR_THRESHOLD to 5, K.ENABLED to false, K.RANCH_CLEAN to true)
 
+    @Test fun monitorSettingsRoundTripWithoutOverlayOverrides() {
+        val data = mutableMapOf<String, Any?>()
+        val prefs = android.content.SharedPreferences::class.java
+        val edit = android.content.SharedPreferences.Editor::class.java
+        val writer = java.lang.reflect.Proxy.newProxyInstance(edit.classLoader, arrayOf(edit)) { proxy, method, args ->
+            require(method.name.startsWith("put"))
+            data[args[0] as String] = args[1]
+            proxy
+        } as android.content.SharedPreferences.Editor
+        val reader = java.lang.reflect.Proxy.newProxyInstance(prefs.classLoader, arrayOf(prefs)) { _, method, args ->
+            require(method.name.startsWith("get"))
+            data[args[0]] ?: args[1]
+        } as android.content.SharedPreferences
+        val defaults = FarmConfig.fromPrefs(reader)
+        assertFalse(defaults.hiddenMenuUnlocked)
+        assertFalse(defaults.activityMonitorEnabled)
+        val enabled = defaults.copy(hiddenMenuUnlocked = true, activityMonitorEnabled = true)
+        enabled.writeTo(writer)
+        assertEquals(true, data["hidden_menu_unlocked"])
+        assertEquals(true, data["hidden_activity_monitor_enabled"])
+        assertEquals(enabled, FarmConfig.fromPrefs(reader))
+        assertFalse(K.HIDDEN_MENU in OverlaySettings.switches(enabled))
+        assertFalse(K.ACTIVITY_MONITOR in OverlaySettings.switches(enabled))
+        assertEquals(enabled, OverlaySettings.merge(enabled, 0L, mapOf(K.ACTIVITY_MONITOR to false)))
+    }
+
     @Test fun mailAndFriendSwitchesAreIndependent() {
         val flags = OverlaySettings.switches(base)
         assertEquals(true, flags["welfare_claim_mail"])
         assertEquals(false, flags["friend_steal"])
         assertEquals(base.copy(friendSteal = true), OverlaySettings.merge(base, 0L, mapOf(K.FRIEND_STEAL to true)))
         assertEquals(base.copy(claimMail = false), OverlaySettings.merge(base, 0L, mapOf(K.CLAIM_MAIL to false)))
+    }
+
+    @Test fun rareShopDefaultsOnAndRoundTripsIndependently() {
+        assertEquals(true, base.rareShop)
+        val off = base.copy(rareShop = false)
+        assertEquals(false, OverlaySettings.switches(off)["welfare_rare_shop"])
+        assertEquals(off, OverlaySettings.merge(base, 0L, OverlaySettings.switches(off)))
+        assertEquals(base, OverlaySettings.merge(off, 0L, OverlaySettings.switches(base)))
+        assertFalse(OverlaySettings.merge(off, 0L, legacy).rareShop)
+    }
+
+    @Test fun autoActivityDefaultsOnAndRoundTripsIndependently() {
+        assertEquals(true, base.autoActivity)
+        val off = base.copy(autoActivity = false)
+        assertEquals(false, OverlaySettings.switches(off)["welfare_auto_activity"])
+        assertEquals(off, OverlaySettings.merge(base, 0L, OverlaySettings.switches(off)))
+        assertEquals(base, OverlaySettings.merge(off, 0L, OverlaySettings.switches(base)))
+        assertFalse(OverlaySettings.merge(off, 0L, legacy).autoActivity)
     }
 
     @Test fun legacySnapshotOnlyOverridesPresentSwitches() {
@@ -40,9 +84,9 @@ class ConfigStoreMergeTest {
             autoRefreshUi = false, harvest = false, removeDead = false, care = false, plant = false,
             farmDailyTask = false, ranchEnabled = false, ranchHarvest = false, ranchPlace = false,
             ranchFeed = false, ranchCleanStroke = false, ranchDailyTask = false, mallDailyFree = false,
-            dailyShare = false, mysteryShop = false, claimMail = false, friendSteal = true)
+            dailyShare = false, mysteryShop = false, rareShop = false, autoActivity = false, claimMail = false, friendSteal = true)
         val switches = OverlaySettings.switches(off)
-        assertEquals(20, switches.size)
+        assertEquals(22, switches.size)
         val dirty = switches + mapOf(K.OVERLAY_UPDATED_AT to 3L, K.ERROR_THRESHOLD to 5,
             K.HEADLESS_ON_CLICK to false, K.HEADLESS_ON_AUTO to false,
             K.DELAY_MIN to 800, K.DELAY_MAX to 1800, K.STRATEGY to "bag", K.INTERVAL to 10,
@@ -56,7 +100,7 @@ class ConfigStoreMergeTest {
             autoRefreshUi = false, harvest = false, removeDead = false, care = false, plant = false,
             farmDailyTask = false, ranchEnabled = false, ranchHarvest = false, ranchPlace = false,
             ranchFeed = false, ranchCleanStroke = false, ranchDailyTask = false, mallDailyFree = false,
-            dailyShare = false, mysteryShop = false, claimMail = false, friendSteal = true)
+            dailyShare = false, mysteryShop = false, rareShop = false, autoActivity = false, claimMail = false, friendSteal = true)
         assertEquals(expected, OverlaySettings.merge(base, 2L, dirty))
         assertEquals(expected, OverlaySettings.merge(base, 3L, dirty))
     }

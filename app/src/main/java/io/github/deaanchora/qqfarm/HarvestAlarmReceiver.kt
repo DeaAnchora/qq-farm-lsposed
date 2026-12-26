@@ -6,11 +6,17 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
+import java.util.concurrent.Executors
 
 class HarvestAlarmReceiver : BroadcastReceiver() {
     companion object {
         private const val GAME_SYNC_PREFS = "game_activation"
         private const val SEEN_GAME_SYNC = "seen_game_sync"
+        private val activityReportExecutor by lazy {
+            Executors.newSingleThreadExecutor { job ->
+                Thread(job, "ActivityReport").apply { isDaemon = true }
+            }
+        }
 
         internal fun markGameSync(context: Context) {
             if (!hasGameSync(context)) {
@@ -72,6 +78,31 @@ class HarvestAlarmReceiver : BroadcastReceiver() {
                         sentFromPackage != C.QQ_PKG
                     ) return
                     syncFromGame(context, intent.extras ?: return)
+                }
+                ActivityMonitor.ACTION_REPORT_ACTIVITIES -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                        !allowedBridgeCaller("activity_report", sentFromPackage)
+                    ) return
+                    val json = intent.getStringExtra(ActivityMonitor.EXTRA_ACTIVITIES_JSON)
+                    if (!ActivityMonitor.isValidReportPayload(json)) return
+                    val appCtx = context.applicationContext ?: context
+                    val pending = goAsync()
+                    val finish = Freeform.once { pending.finish() }
+                    var delegated = false
+                    try {
+                        activityReportExecutor.execute {
+                            try {
+                                ActivityMonitor.handleReport(appCtx, json!!)
+                            } catch (e: RuntimeException) {
+                                Log.w(C.TAG, "Activity report broadcast failed", e)
+                            } finally {
+                                finish()
+                            }
+                        }
+                        delegated = true
+                    } finally {
+                        if (!delegated) finish()
+                    }
                 }
                 HarvestNotifier.ACTION_FIRE_HARVEST -> {
                     if (!HarvestNotifier.isOwnAlarm(context, intent.getStringExtra(HarvestNotifier.EXTRA_ALARM_TOKEN))) return

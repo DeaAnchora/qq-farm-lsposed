@@ -11,7 +11,7 @@ import kotlin.concurrent.thread
 
 /** Short-lived localhost-only JSON-line IPC channel authenticated by a per-session secret. */
 internal object PatrolLoopback {
-    private const val MAX_LINE_BYTES = 8192
+    private const val MAX_LINE_BYTES = 73728
     private val HEX = "0123456789abcdef".toCharArray()
 
     fun generateSecret(): String {

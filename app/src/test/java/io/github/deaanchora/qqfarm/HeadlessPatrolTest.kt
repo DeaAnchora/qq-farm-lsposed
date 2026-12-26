@@ -227,4 +227,39 @@ class HeadlessPatrolTest {
         assertFalse(PatrolLoopback.isValidEndpoint(0, secret, 22, 22, now - 5_000L, now))
         assertFalse(PatrolLoopback.isValidEndpoint(12345, secret, 22, 22, now - 200_000L, now))
     }
+
+    @Test fun patrolLoopbackHandlesLargeActivityReportPayload() {
+        val secret = PatrolLoopback.generateSecret()
+        val largeJson = buildString {
+            append("[")
+            var i = 1
+            while (length < 16_384) {
+                if (i > 1) append(",")
+                append("""{"id":"$i","scene":1,"name":"活动测试名称_$i","bodyTag":103,"supported":true}""")
+                i++
+            }
+            append("]")
+        }
+        assertTrue(largeJson.toByteArray(Charsets.UTF_8).size > 16_384)
+        var receivedOp: String? = null
+        var receivedJson: String? = null
+        val server = PatrolLoopback.Server(secret) { req ->
+            receivedOp = req.optString("op")
+            receivedJson = req.optString("activities_json", "")
+            org.json.JSONObject().put("ok", true)
+        }
+        try {
+            val req = org.json.JSONObject()
+                .put("op", "activity_report")
+                .put("secret", secret)
+                .put("activities_json", largeJson)
+            val resp = PatrolLoopback.send(server.port, req)
+            assertNotNull(resp)
+            assertTrue(resp!!.optBoolean("ok"))
+            assertEquals("activity_report", receivedOp)
+            assertEquals(largeJson, receivedJson)
+        } finally {
+            server.close()
+        }
+    }
 }

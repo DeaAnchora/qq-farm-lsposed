@@ -49,6 +49,10 @@ data class FarmConfig(
     var mallDailyFree: Boolean = true,
     var dailyShare: Boolean = true,
     var mysteryShop: Boolean = true,
+    var hiddenMenuUnlocked: Boolean = false,
+    var activityMonitorEnabled: Boolean = false,
+    var rareShop: Boolean = true,
+    var autoActivity: Boolean = true,
     var claimMail: Boolean = true,
     var friendSteal: Boolean = false,
     // 风控
@@ -62,6 +66,7 @@ data class FarmConfig(
     /** 推送给 JS 引擎的 JSON（字段形状与 qqfarm_bot.js 的 DEFAULT_CFG 一致）。 */
     fun toJsJson(): String {
         val root = JSONObject()
+        root.put("activityMonitor", activityMonitorEnabled)
         root.put("enabled", enabled)
         root.put("intervalMin", intervalMin)
         root.put("smartSchedule", smartSchedule)
@@ -91,6 +96,8 @@ data class FarmConfig(
         welfare.put("mallDailyFree", mallDailyFree)
         welfare.put("dailyShare", dailyShare)
         welfare.put("mysteryShop", mysteryShop)
+        welfare.put("rareShop", rareShop)
+        welfare.put("autoActivity", autoActivity)
         welfare.put("claimMail", claimMail)
         root.put("friend", JSONObject().put("steal", friendSteal))
         root.put("welfare", welfare)
@@ -113,7 +120,7 @@ data class FarmConfig(
         o.put("farmCare", care)
         o.put("farmTask", farmDailyTask)
         o.put("ranchAll", ranchHarvest || ranchPlace || ranchFeed || ranchCleanStroke)
-        o.put("welfareAll", mallDailyFree || dailyShare || mysteryShop)
+        o.put("welfareAll", mallDailyFree || dailyShare || mysteryShop || rareShop || autoActivity)
         o.put("ranchTask", ranchDailyTask)
         return o.toString()
     }
@@ -162,6 +169,10 @@ data class FarmConfig(
         edit.putBoolean(K.MALL_DAILY_FREE, mallDailyFree)
         edit.putBoolean(K.DAILY_SHARE, dailyShare)
         edit.putBoolean(K.MYSTERY_SHOP, mysteryShop)
+        edit.putBoolean(K.HIDDEN_MENU, hiddenMenuUnlocked)
+        edit.putBoolean(K.ACTIVITY_MONITOR, activityMonitorEnabled)
+        edit.putBoolean(K.RARE_SHOP, rareShop)
+        edit.putBoolean(K.AUTO_ACTIVITY, autoActivity)
         edit.putBoolean(K.CLAIM_MAIL, claimMail)
         edit.putBoolean(K.FRIEND_STEAL, friendSteal)
         edit.putInt(K.DELAY_MIN, delayMin)
@@ -211,6 +222,10 @@ data class FarmConfig(
         const val MALL_DAILY_FREE = "welfare_mall_daily_free"
         const val DAILY_SHARE = "welfare_daily_share"
         const val MYSTERY_SHOP = "welfare_mystery_shop"
+        const val HIDDEN_MENU = "hidden_menu_unlocked"
+        const val ACTIVITY_MONITOR = "hidden_activity_monitor_enabled"
+        const val RARE_SHOP = "welfare_rare_shop"
+        const val AUTO_ACTIVITY = "welfare_auto_activity"
         const val CLAIM_MAIL = "welfare_claim_mail"
         const val FRIEND_STEAL = "friend_steal"
         const val DELAY_MIN = "delay_min"
@@ -261,6 +276,10 @@ data class FarmConfig(
                 mallDailyFree = p.getBoolean(K.MALL_DAILY_FREE, d.mallDailyFree),
                 dailyShare = p.getBoolean(K.DAILY_SHARE, d.dailyShare),
                 mysteryShop = p.getBoolean(K.MYSTERY_SHOP, d.mysteryShop),
+                hiddenMenuUnlocked = p.getBoolean(K.HIDDEN_MENU, d.hiddenMenuUnlocked),
+                activityMonitorEnabled = p.getBoolean(K.ACTIVITY_MONITOR, d.activityMonitorEnabled),
+                rareShop = p.getBoolean(K.RARE_SHOP, d.rareShop),
+                autoActivity = p.getBoolean(K.AUTO_ACTIVITY, d.autoActivity),
                 claimMail = p.getBoolean(K.CLAIM_MAIL, d.claimMail),
                 friendSteal = p.getBoolean(K.FRIEND_STEAL, d.friendSteal),
                 delayMin = p.getInt(K.DELAY_MIN, d.delayMin).coerceIn(0, 20000),

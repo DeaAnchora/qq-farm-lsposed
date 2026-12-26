@@ -75,13 +75,13 @@ object HarvestNotifier {
         }
     }
 
-    fun hasNotificationPermission(context: Context): Boolean {
+    fun hasNotificationPermission(context: Context, channel: String = CHANNEL_ID): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return false
         val manager = context.getSystemService(NotificationManager::class.java)
         return manager.areNotificationsEnabled() &&
-            manager.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
+            manager.getNotificationChannel(channel)?.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     fun canScheduleExactAlarm(context: Context): Boolean =
@@ -230,7 +230,31 @@ object HarvestNotifier {
         }
     }
 
-    const val NOTIFY_ID_HEADLESS_PROGRESS = 1003
+    const val ACTIVITY_CHANNEL_ID = "qqfarm_new_activity"
+    const val NOTIFY_ID_ACTIVITY = 1003
+
+    fun postNewActivityNotification(context: Context, title: String, body: String): Boolean {
+        return try {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel(ACTIVITY_CHANNEL_ID, "农牧场新活动提醒",
+                NotificationManager.IMPORTANCE_HIGH))
+            if (!hasNotificationPermission(context, ACTIVITY_CHANNEL_ID)) return false
+            val tap = PendingIntent.getActivity(context, NOTIFY_ID_ACTIVITY, Intent(context, AboutActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val notification = Notification.Builder(context, ACTIVITY_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_harvest_notification)
+                .setContentTitle(title).setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setAutoCancel(true).setContentIntent(tap).build()
+            manager.notify(NOTIFY_ID_ACTIVITY, notification)
+            true
+        } catch (e: RuntimeException) {
+            Log.w(C.TAG, "Unable to post activity notification", e)
+            false
+        }
+    }
+
+    const val NOTIFY_ID_HEADLESS_PROGRESS = 1006
     internal const val NOTIFY_ID_HEADLESS_RESULT = 1004
     internal const val NOTIFY_ID_HEADLESS_ISLAND_RESULT = 1005
     const val CHANNEL_HEADLESS_PROGRESS = "qqfarm_headless_progress"

@@ -194,6 +194,20 @@
                     android:id="@+id/swMysteryShop"
                     style="@style/RowSwitch"
                     android:text="买齐神秘商人商品（消耗游戏货币）" />
+                <View style="@style/PorcelainDivider" />
+                <Switch
+                    android:id="@+id/switchRareShop"
+                    style="@style/RowSwitch"
+                    android:checked="true"
+                    android:text="@string/rare_shop" />
+                <TextView style="@style/PorcelainHint" android:text="@string/rare_shop_hint" />
+                <View style="@style/PorcelainDivider" />
+                <Switch
+                    android:id="@+id/switchAutoActivity"
+                    style="@style/RowSwitch"
+                    android:checked="true"
+                    android:text="@string/auto_activity" />
+                <TextView style="@style/PorcelainHint" android:text="@string/auto_activity_hint" />
             </LinearLayout>
 
             <LinearLayout style="@style/PorcelainCard">

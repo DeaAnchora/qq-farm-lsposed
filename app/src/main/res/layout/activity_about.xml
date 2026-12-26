@@ -91,6 +91,25 @@
                     android:text="@string/module_tagline" />
             </LinearLayout>
 
+            <LinearLayout
+                android:id="@+id/cardHiddenActivityMonitor"
+                style="@style/PorcelainCard"
+                android:visibility="gone">
+                <Switch
+                    android:id="@+id/switchActivityMonitor"
+                    style="@style/RowSwitch"
+                    android:saveEnabled="false"
+                    android:text="@string/activity_monitor" />
+                <TextView style="@style/PorcelainHint" android:text="@string/activity_monitor_hint" />
+                <TextView android:id="@+id/tvActivityMonitorStatus" style="@style/PorcelainBody" />
+                <Button android:id="@+id/btnTestActivityNotify" style="@style/PorcelainCapsuleAction"
+                    android:text="@string/activity_test" />
+                <Button android:id="@+id/btnResetActivityBaseline" style="@style/PorcelainCapsuleAction"
+                    android:text="@string/activity_reset" />
+                <Button android:id="@+id/btnHideHiddenMenu" style="@style/PorcelainCapsuleAction"
+                    android:text="@string/activity_hide" />
+            </LinearLayout>
+
             <LinearLayout style="@style/PorcelainCard">
 
                 <TextView

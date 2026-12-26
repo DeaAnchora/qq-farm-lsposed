@@ -38,8 +38,8 @@ android {
         applicationId = "io.github.deaanchora.qqfarm"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.0.10"
+        versionCode = 12
+        versionName = "1.1.1"
     }
 
     if (hasReleaseSigning) {
@@ -87,6 +87,7 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     // Xposed API 82：仅编译期，compileOnly 保证不会进入 APK dex
     compileOnly("de.robv.android.xposed:api:82")
     // 仅使用 Android 原生控件（无 androidx 依赖），降低体积与运行时风险

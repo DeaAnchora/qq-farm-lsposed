@@ -19,7 +19,7 @@
     if (!G) { return; }
     if (G.__qqFarmAuto && G.__qqFarmAuto.__installed____) { return; }
 
-    var BOT_VERSION = '1.0.10';
+    var BOT_VERSION = '1.1.1';
     var BRIDGE_TAG = '[QQFARM_BRIDGE]';
 
     // ---------------------------------------------------------------------
@@ -423,8 +423,10 @@
         purchase: function (id) {
             return new PB.Writer().int(1, id).int(2, 1).finish();
         },
-        reportShare: function (id, docId) {
+        reportShare: function (id, docId, params, channel) {
             var w = new PB.Writer().int(1, id);
+            if (Array.isArray(params) && params.length) { w.packedIntList(2, params); }
+            if (channel > 0) { w.int(3, channel); }
             if (docId > 0) { w.int(4, docId); }
             return w.finish();
         },
@@ -506,9 +508,17 @@
         },
         placeAnimal: function (items) {
             return new PB.Writer().messageList(1, items, function (item) {
-                return new PB.Writer().int(1, item.ranch_inst_id).int(2, item.animal_id)
-                    .int(3, item.giant_cub_item_id);
+                var cubItemId = Number(item.cub_item_id || item.giant_cub_item_id || 0);
+                var w = new PB.Writer().int(1, item.ranch_inst_id).int(2, item.animal_id);
+                if (cubItemId > 0) { w.int(4, cubItemId); }
+                return w;
             }).finish();
+        },
+        triggerProduce: function (hostGid, targets) {
+            return new PB.Writer().int(1, hostGid || 0)
+                .messageList(2, targets, function (t) {
+                    return new PB.Writer().int(1, t.ranch_inst_id).int(2, t.animal_inst_id);
+                }).finish();
         },
         harvestRanch: function (op, instIds, animals, shelves) {
             var w = new PB.Writer();
@@ -575,6 +585,35 @@
         var arr = PB.list(m, field), out = [];
         for (var i = 0; i < arr.length; i++) { out.push(decodeItem(arr[i])); }
         return out;
+    }
+
+    function decodeFeedMachine(fm) {
+        if (!fm) { return null; }
+        return {
+            feedCount: PB.int(fm, 1),
+            consumeRate: PB.int(fm, 2),
+            remainingSecs: PB.int(fm, 4),
+            isOwner: PB.bool(fm, 7),
+            status: PB.int(fm, 8)
+        };
+    }
+
+    function parseAllCells(msg) {
+        var ranchIds = [], feedMachines = [], seenFm = Object.create(null);
+        PB.list(msg, 4).forEach(function (info) {
+            var instId = PB.int(info, 1);
+            if (PB.has(info, 20)) {
+                var ranchSub = PB.sub(info, 20);
+                var ranchInstId = (ranchSub && PB.int(ranchSub, 1)) || instId;
+                if (ranchInstId > 0) { addUniqueId(ranchIds, ranchInstId); }
+            }
+            var fm = decodeFeedMachine(PB.sub(info, 21));
+            if (fm && instId > 0 && !seenFm[instId]) {
+                seenFm[instId] = true;
+                feedMachines.push({ instanceId: instId, feedMachine: fm });
+            }
+        });
+        return { ranchIds: ranchIds, feedMachines: feedMachines };
     }
 
     function decodeMysteryCard(m) {
@@ -864,18 +903,11 @@
             var m = PB.parse(bytes);
             var info = PB.sub(m, 1);
             if (!info) { return { feedMachine: null }; }
-            var fm = PB.sub(info, 21);
             return {
                 instanceId: PB.int(info, 1),
                 level: PB.int(info, 7),
                 facilityId: PB.int(info, 8),
-                feedMachine: fm ? {
-                    feedCount: PB.int(fm, 1),
-                    consumeRate: PB.int(fm, 2),
-                    remainingSecs: PB.int(fm, 4),
-                    isOwner: PB.bool(fm, 7),
-                    status: PB.int(fm, 8)
-                } : null
+                feedMachine: decodeFeedMachine(PB.sub(info, 21))
             };
         },
         buildingList: function (bytes) {
@@ -945,6 +977,7 @@
         ranchInstIds: [],
         animalConfigHelper: null,
         mcConfigEnumDef: null,
+        pastureWorld: null,
         plantIndex: null,
         plantSingleMode: false,
         lastShareClaimDay: '',
@@ -971,6 +1004,7 @@
     var MOD_MC_INDEX = 'chunks:///_virtual/index.ts';
     var MOD_MC_ANIMAL_CONFIG = 'chunks:///_virtual/MCAnimalConfigHelper.ts';
     var MOD_MC_CONFIG_ENUM = 'chunks:///_virtual/mcConfigEnumDef.ts';
+    var MOD_PASTURE_WORLD = 'chunks:///_virtual/PastureWorld.ts';
 
     function gidFromSelfModel(owner) {
         var model = owner && owner.selfModel;
@@ -1037,6 +1071,8 @@
             state.animalSyncHelper = ns.AnimalSyncHelper;
         } else if (id === MOD_GRASS_MACHINE_SYNC && ns.GrassMachineSyncHelper) {
             state.grassMachineSyncHelper = ns.GrassMachineSyncHelper;
+        } else if (id === MOD_PASTURE_WORLD && (ns.PastureWorld || ns.default)) {
+            state.pastureWorld = ns.PastureWorld || ns.default;
         } else if (id === MOD_NETCONTROL && ns.NetControl) {
             patchNetControlClass(ns.NetControl);
         } else if (id === MOD_NETNODE && ns.NetNode) {
@@ -1466,7 +1502,8 @@
         jitterPct: 20,
         farm: { harvest: true, removeDead: true, care: true, plant: true, sell: false, dailyTask: true },
         ranch: { enabled: true, harvest: true, place: true, feed: true, cleanStroke: true, dailyTask: true },
-        welfare: { mallDailyFree: true, dailyShare: true, mysteryShop: true, claimMail: true },
+        activityMonitor: false,
+        welfare: { mallDailyFree: true, dailyShare: true, mysteryShop: true, rareShop: true, autoActivity: true, claimMail: true },
         friend: { steal: false },
         plantStrategy: 'bag',
         seedId: 0,
@@ -1510,6 +1547,26 @@
         ms = Math.max(0, Number(ms) || 0);
         return new Promise(function (res) {
             try { setTimeout(res, ms); } catch (e) { res(); }
+        });
+    }
+    function awaitPromise(promise, timeoutMs) {
+        if (!promise || typeof promise.then !== 'function') { return Promise.resolve(promise); }
+        return new Promise(function (resolve) {
+            var settled = false;
+            var timer = null;
+            function done(val) {
+                if (settled) { return; }
+                settled = true;
+                if (timer !== null) { try { clearTimeout(timer); } catch (e) { } }
+                resolve(val);
+            }
+            try {
+                timer = setTimeout(function () { done(null); }, timeoutMs || 8000);
+            } catch (e) { }
+            promise.then(
+                function (v) { done(v); },
+                function () { done(null); }
+            );
         });
     }
     /** 迷你 co：让编排代码可以用 generator 顺序执行 Promise */
@@ -1679,7 +1736,8 @@
         email: 'gamepb.emailpb.EmailService',
         friend: 'gamepb.friendpb.FriendService',
         visit: 'gamepb.visitpb.VisitService',
-        mysteryShop: 'gamepb.mysteryshoppb.MysteryShopService'
+        mysteryShop: 'gamepb.mysteryshoppb.MysteryShopService',
+        activity: 'gamepb.activitypb.ActivityService'
     };
 
     function newRoundChanges() {
@@ -1708,7 +1766,9 @@
         AddFeed: ['ranchChanged', 'bagChanged', 'taskChanged'],
         Purchase: ['bagChanged'],
         ClaimShareReward: ['bagChanged'],
-        Buy: ['bagChanged']
+        RefreshShopBuy: ['bagChanged'],
+        Buy: ['bagChanged'],
+        ActivityOperate: ['bagChanged']
     };
 
     function markRoundChange(method) {
@@ -1721,7 +1781,29 @@
     var SCENE_BIG_FARM = 2;
     var SHOP_TYPE_SEED = 2;
     var SHOP_TYPE_CUB = 5;
+    var SHOP_TYPE_RARE_SEED = 8;
+    var CURRENCY_GOLD = 1001;
+    var CURRENCY_COUPON = 1002;
+    var CURRENCY_DIAMOND = 1004;
     var DAY_SHARE_ID = 1;
+    var SHARE_CHANNEL_PRIVATE = 1;
+    var SHARE_TASK_RE = /分享|转发|晒/;
+    var SUPPORTED_ACTIVITY_BODY_TAGS = [103, 110, 112, 116, 119, 120, 122, 123, 124, 125, 126, 130, 131];
+    var ACTIVITY_BODY_NAMES = {
+        103: 'daily_signin',
+        110: 'mega_event',
+        112: 'progress_reward',
+        116: 'charity_flower',
+        119: 'wish_sign',
+        120: 'share_reward',
+        122: 'growth_fund',
+        123: 'newbie_open',
+        124: 'task',
+        125: 'invite_friend',
+        126: 'global_count',
+        130: 'maple_market',
+        131: 'invite_gift'
+    };
     var TASK_TYPE_FARM_DAILY = 2;
     var TASK_TYPE_RANCH_DAILY = 5;
     var PHASE_MATURE = 6;
@@ -2096,18 +2178,25 @@
     // ---------------------------------------------------------------------
     // 9. 任务（农场 / 牧场共用 TaskService）
     // ---------------------------------------------------------------------
-    function* claimTasks(sceneId, taskType, label, summary) {
+    function* claimTasks(sceneId, taskType, label, summary, sharedSet) {
         var ti = yield act('读取' + label + '任务', SVC.task, 'TaskInfo', ENC.taskInfo(sceneId), DEC.taskInfo);
         if (!ti.ok) { return 0; }
         var tasks = (ti.data && ti.data.tasks) || [];
         var ids = [];
+        var needShare = false;
         for (var i = 0; i < tasks.length; i++) {
             var t = tasks[i];
             if (t.taskType !== taskType) { continue; }
             if (t.claimed) { continue; }
             if (!t.unlocked) { continue; }
-            if (t.totalProgress > 0 && t.progress < t.totalProgress) { continue; }
+            if (t.totalProgress > 0 && t.progress < t.totalProgress) {
+                if (SHARE_TASK_RE.test(t.desc || '')) { needShare = true; }
+                continue;
+            }
             ids.push(t.id);
+        }
+        if (needShare && !state.tripped) {
+            yield* reportSelfShare(DAY_SHARE_ID, sharedSet || Object.create(null));
         }
         var claimed = 0;
         if (ids.length) {
@@ -2148,11 +2237,23 @@
     function* ranchCycle(summary) {
         var hostGid = resolveHostGid();
         var cfg = state.cfg;
+        var cellFeedMachines = null;
+        var cells = yield* optionalCall(SVC.homestead, 'AllCells', new PB.Writer());
+        if (cells) {
+            var parsedCells = parseAllCells(cells);
+            if (parsedCells.ranchIds.length) {
+                mergeRanchIds(parsedCells.ranchIds);
+            }
+            if (parsedCells.feedMachines.length) {
+                cellFeedMachines = parsedCells.feedMachines;
+            }
+        }
         var detail = yield act('读取牧场详情', SVC.animal, 'GetRanchDetail',
             ENC.ranchDetail(0, state.ranchInstIds), DEC.ranchDetail);
         if (!detail.ok) {
             if (!state.tripped) {
-                warn('读取牧场失败（可能尚未解锁牧场，需 25 级）：' + (detail.error || ''));
+                warn('读取牧场失败（可能尚未解锁牧场，需 25 级，ranchInstIds=' +
+                    state.ranchInstIds.join(',') + '）：' + (detail.error || ''));
             }
             return;
         }
@@ -2174,7 +2275,7 @@
 
         var harvestedAnimals = false;
         if (cfg.ranch.harvest) {
-            var animalRanchIds = [], shelfRanchIds = [];
+            var animalRanchIds = [], shelfRanchIds = [], deliverTargets = [];
             var animalCount = 0, shelfCount = 0;
             for (var r2 = 0; r2 < ranches.length; r2++) {
                 var rr = ranches[r2];
@@ -2183,6 +2284,9 @@
                     if (animals[a].canHarvest === true) {
                         addUniqueId(animalRanchIds, rr.ranchInstId);
                         animalCount++;
+                    }
+                    if (animals[a].canDeliver === true && rr.ranchInstId > 0 && animals[a].animalInstId > 0) {
+                        deliverTargets.push({ ranch_inst_id: rr.ranchInstId, animal_inst_id: animals[a].animalInstId });
                     }
                 }
                 var shelves = rr.shelves || [];
@@ -2206,7 +2310,19 @@
                     ENC.harvestRanch(HARVEST_OP_SHELVES, shelfRanchIds, null, null), DEC.ranchChange);
                 if (sh.ok) { summary.ranchHarvested += shelfCount; }
             }
-            if (!animalRanchIds.length && !shelfRanchIds.length) { log('牧场暂无可收获的动物或货架产物'); }
+            if (!state.tripped && deliverTargets.length) {
+                var tp = yield act('赶动物生产 x' + deliverTargets.length, SVC.animal, 'TriggerProduce',
+                    ENC.triggerProduce(hostGid || 0, deliverTargets), DEC.ranchChange);
+                if (tp.ok) {
+                    summary.ranchProduced += deliverTargets.length;
+                    if (tp.data && tp.data.ranches && tp.data.ranches.length) {
+                        state.latestRanches = ranches = tp.data.ranches;
+                    }
+                }
+            }
+            if (!animalRanchIds.length && !shelfRanchIds.length && !deliverTargets.length) {
+                log('牧场暂无可收获的动物或货架产物');
+            }
         }
 
         if (state.tripped) { return; }
@@ -2236,13 +2352,56 @@
         }
 
         if (!state.tripped && cfg.ranch.feed) {
-            yield ranchFeed(ranches, summary, hostGid);
+            yield ranchFeed(ranches, summary, hostGid, cellFeedMachines);
         }
         if (summary.ranchPlaced > 0 && !state.tripped) {
             var latest = yield act('读取补养后牧场详情', SVC.animal, 'GetRanchDetail',
                 ENC.ranchDetail(0, state.ranchInstIds), DEC.ranchDetail);
             if (latest.ok && latest.data && latest.data.ranches.length) { state.latestRanches = latest.data.ranches; }
         }
+    }
+
+    var PASTURE_CONFIG_NAMES = ['MCAnimalConfig', 'MCAnimalMutation', 'MCAnimalShine'];
+
+    function hasPastureConfigs() {
+        var helper = state.animalConfigHelper;
+        if (helper && typeof helper.getAllAnimals === 'function') {
+            var rows = helper.getAllAnimals();
+            if (rows && rows.length) { return true; }
+        }
+        return getAllTableRows(getTable('MCAnimalConfig')).length > 0;
+    }
+
+    function* ensurePastureConfigs() {
+        if (hasPastureConfigs()) { return true; }
+        var oops = state.oops || (state.modules[MOD_OOPS] && state.modules[MOD_OOPS].oops);
+        var cf = (oops && oops.configFactory) || getConfigFactory();
+        if (!oops || !oops.res || typeof oops.res.loadBundle !== 'function' || !cf) { return false; }
+        try {
+            yield awaitPromise(oops.res.loadBundle('mcRes'), 8000);
+            var pw = state.pastureWorld;
+            if (pw && typeof pw.registerConfigs === 'function') {
+                try { pw.registerConfigs(); } catch (e) { }
+            }
+            if (typeof cf.preloadRawConfigs === 'function') {
+                yield awaitPromise(cf.preloadRawConfigs({ names: PASTURE_CONFIG_NAMES }), 8000);
+            }
+            if (typeof cf.parseConfigSync === 'function') {
+                for (var i = 0; i < PASTURE_CONFIG_NAMES.length; i++) {
+                    try { cf.parseConfigSync(PASTURE_CONFIG_NAMES[i]); } catch (e) { }
+                }
+            }
+            if (!hasPastureConfigs() && typeof cf.initialize === 'function') {
+                yield awaitPromise(cf.initialize({ names: PASTURE_CONFIG_NAMES }), 8000);
+            }
+        } catch (e) {
+            warn('懒加载牧场配置表失败（已跳过）：' + (e && e.message ? e.message : e));
+        }
+        var loaded = hasPastureConfigs();
+        if (loaded) {
+            log('已懒加载牧场配置表（mcRes）');
+        }
+        return loaded;
     }
 
     function makeCubResolver() {
@@ -2253,9 +2412,15 @@
         if (!rows || !rows.length) { rows = getAllTableRows(animalTable); }
         rows.forEach(function (animal) {
             if (!animal || !(Number(animal.id) > 0)) { return; }
-            animalsById[animal.id] = animal;
+            var animalId = Number(animal.id);
+            animalsById[animalId] = animal;
             if (Number(animal.cub_item_id) > 0) {
-                cubsById[animal.cub_item_id] = { animal: animal, animalId: Number(animal.id), giantCubItemId: 0 };
+                cubsById[animal.cub_item_id] = { animal: animal, animalId: animalId, cubItemId: 0 };
+            }
+            if (Number(animal.shine_item_id) > 0) {
+                cubsById[animal.shine_item_id] = {
+                    animal: animal, animalId: animalId, cubItemId: Number(animal.shine_item_id)
+                };
             }
         });
         function getAnimal(id) { return animalsById[id] || getTableRow(animalTable, id); }
@@ -2263,9 +2428,16 @@
             if (!mutation || Number(mutation.mutation_type) !== 1 || !(Number(mutation.giant_cub_item_id) > 0)) { return; }
             var animalId = Number(mutation.animal_id), animal = getAnimal(animalId);
             if (animal && animalId > 0) {
-                cubsById[mutation.giant_cub_item_id] = {
-                    animal: animal, animalId: animalId, giantCubItemId: Number(mutation.giant_cub_item_id)
-                };
+                var giantId = Number(mutation.giant_cub_item_id);
+                cubsById[giantId] = { animal: animal, animalId: animalId, cubItemId: giantId };
+            }
+        });
+        getAllTableRows(getTable('MCAnimalShine')).forEach(function (shine) {
+            if (!shine || !(Number(shine.cub_item_id) > 0)) { return; }
+            var animalId = Number(shine.animal_id), animal = getAnimal(animalId);
+            if (animal && animalId > 0) {
+                var shineId = Number(shine.cub_item_id);
+                cubsById[shineId] = { animal: animal, animalId: animalId, cubItemId: shineId };
             }
         });
         return {
@@ -2274,9 +2446,15 @@
                 if (helper && typeof helper.resolveCubItem === 'function') {
                     var cub = helper.resolveCubItem(id);
                     if (cub && cub.animal && Number(cub.animalId) > 0) {
+                        var resolvedCubItemId = 0;
+                        if (cub.cubItemId !== undefined) {
+                            resolvedCubItemId = Number(cub.cubItemId) > 0 ? Number(cub.cubItemId) : 0;
+                        } else if (cub.isGiant) {
+                            resolvedCubItemId = Number(cub.giantCubItemId) || id;
+                        }
                         return {
                             animal: cub.animal, animalId: Number(cub.animalId),
-                            giantCubItemId: cub.isGiant ? Number(cub.giantCubItemId) || id : 0
+                            cubItemId: resolvedCubItemId
                         };
                     }
                 }
@@ -2326,6 +2504,7 @@
     function* ranchPlaceAnimals(ranches, summary, hostGid) {
         var targets = ranches.filter(function (r) { return r.ranchInstId > 0 && freeRanchSlots(r) > 0; });
         if (!targets.length) { return; }
+        yield* ensurePastureConfigs();
         var resolver = makeCubResolver();
         var bagMap = yield loadBagMap(SCENE_BIG_FARM);
         var catalog;
@@ -2336,7 +2515,7 @@
             }
             function allocate(cub, count) {
                 for (var n = 0; n < count; n++) {
-                    items.push({ ranch_inst_id: ranch.ranchInstId, animal_id: cub.animalId, giant_cub_item_id: cub.giantCubItemId });
+                    items.push({ ranch_inst_id: ranch.ranchInstId, animal_id: cub.animalId, cub_item_id: cub.cubItemId || 0 });
                 }
                 free -= count;
             }
@@ -2387,7 +2566,7 @@
         }
     }
 
-    function* ranchFeed(ranches, summary, hostGid) {
+    function* ranchFeed(ranches, summary, hostGid, cellFeedMachines) {
         var cfg = state.cfg;
         // 1) 对缺草动物使用饲料桶喂食
         var hungry = [];
@@ -2409,7 +2588,28 @@
         }
 
         if (state.tripped) { return; }
-        // 2) 草料机添草（先取建筑列表，再逐个探测料机详情）
+        // 2) 草料机添草（优先复用 AllCells 返回的草料机详情，缺失时回退 GetBuildingList + GetFacilityDetail）
+        if (cellFeedMachines && cellFeedMachines.length) {
+            for (var fi = 0; fi < cellFeedMachines.length && !state.tripped; fi++) {
+                var fmEntry = cellFeedMachines[fi];
+                var fmInstId = fmEntry && fmEntry.instanceId;
+                var fmData = fmEntry && fmEntry.feedMachine;
+                if (!fmInstId || !fmData || fmData.isOwner === false) { continue; }
+                var fmNeedFeed = fmData.status === 1 || fmData.status === 2 || fmData.feedCount <= 0;
+                if (!fmNeedFeed) {
+                    log('草料机状态正常（余量 ' + fmData.feedCount + '），无需添草');
+                    continue;
+                }
+                var fmAdd = yield act('草料机添草 x' + (cfg.addFeedCount || 10), SVC.feedMachine, 'AddFeed',
+                    ENC.addFeed(fmInstId, cfg.addFeedCount || 10, false, hostGid || 0), DEC.addFeed);
+                if (fmAdd.ok) {
+                    if (state.roundChanges) { addUniqueId(state.roundChanges.feedMachineIds, fmInstId); }
+                    summary.ranchGrass += (cfg.addFeedCount || 10);
+                }
+            }
+            return;
+        }
+
         var bl = yield rpc(SVC.homestead, 'GetBuildingList', ENC.empty(), DEC.buildingList, '读取牧场建筑');
         if (!bl.ok || !bl.data) { return; }
         var buildings = (bl.data.items || []).slice(0, 12);
@@ -2484,6 +2684,34 @@
         });
     }
 
+    function getValidShareDocId() {
+        var rows = getAllTableRows(getTable('ShareDoc'));
+        var doc = rows.find(function (row) { return row && Number(row.id) > 0 && Number(row.abandon) !== 1; });
+        return doc ? Number(doc.id) : 0;
+    }
+
+    function* reportSelfShare(shareId, sharedSet) {
+        var sid = shareId || DAY_SHARE_ID;
+        if (sharedSet) {
+            if (typeof sharedSet.has === 'function') {
+                if (sharedSet.has(sid)) { return false; }
+                sharedSet.add(sid);
+            } else {
+                if (sharedSet[sid]) { return false; }
+                sharedSet[sid] = true;
+            }
+        }
+        var docId = getValidShareDocId();
+        var selfGid = resolveHostGid();
+        var params = selfGid > 0 ? [selfGid] : null;
+        var res = yield* optionalCall(SVC.share, 'ReportShare', ENC.reportShare(sid, docId, params, SHARE_CHANNEL_PRIVATE));
+        if (res) {
+            log('已上报自发分享 shareId=' + sid + (selfGid > 0 ? ' (仅自己)' : ''));
+            return true;
+        }
+        return false;
+    }
+
     function* claimDailyShare(summary) {
         if (state.lastShareClaimDay === todayStr() || hasClaimedShareInModel()) { return; }
         var check = yield rpc(SVC.share, 'CheckCanShare', ENC.empty(), DEC.checkCanShare);
@@ -2494,9 +2722,7 @@
             return;
         }
         if (state.tripped) { return; }
-        var rows = getAllTableRows(getTable('ShareDoc'));
-        var doc = rows.find(function (row) { return row && Number(row.id) > 0 && Number(row.abandon) !== 1; });
-        var docId = doc ? Number(doc.id) : 0;
+        var docId = getValidShareDocId();
         var report = yield rpc(SVC.share, 'ReportShare', ENC.reportShare(DAY_SHARE_ID, docId), null);
         if (!report.ok) { warn('上报每日分享失败：' + report.error); return; }
         yield sleep(randInt(state.cfg.delayMin, state.cfg.delayMax));
@@ -2535,9 +2761,355 @@
 
     // Optional calls never reset or increment the home circuit breaker.
     function* optionalCall(service, method, writer) {
-        var result = yield rpc(service, method, writer.finish(), PB.parse, method);
+        var payload = writer && typeof writer.finish === 'function' ? writer.finish() : (writer || ENC.empty());
+        var result = yield rpc(service, method, payload, PB.parse, method);
         if (!result.ok) { warn(method + ' 跳过：' + result.error); return null; }
         return result.data || {};
+    }
+
+    function isActivityActive(head, nowMs, isSummary) {
+        if (!head) { return false; }
+        if (!isSummary && head.status !== 1 && head.status !== 3) { return false; }
+        if (head.startTime > 0 && toEpochMs(head.startTime) > nowMs) { return false; }
+        if (head.endTime > 0 && toEpochMs(head.endTime) <= nowMs) { return false; }
+        return true;
+    }
+
+    function decodeActivityHead(m) {
+        if (!m) { return null; }
+        return {
+            id: PB.int(m, 1),
+            groupId: PB.int(m, 2),
+            type: PB.int(m, 3),
+            name: PB.str(m, 4),
+            desc: PB.str(m, 5),
+            startTime: PB.int(m, 6),
+            endTime: PB.int(m, 7),
+            clientId: PB.int(m, 8),
+            status: PB.int(m, 20),
+            hasRedDot: PB.bool(m, 23)
+        };
+    }
+
+    function decodeActivitySummary(m) {
+        if (!m) { return null; }
+        return {
+            id: PB.int(m, 1),
+            name: PB.str(m, 2),
+            startTime: PB.int(m, 3),
+            endTime: PB.int(m, 4)
+        };
+    }
+
+    function detectActivityBody(actData) {
+        if (!actData) { return { bodyTag: 0, body: null }; }
+        var keys = Object.keys(actData);
+        for (var i = 0; i < keys.length; i++) {
+            var tag = Number(keys[i]);
+            if (tag >= 100) {
+                var list = actData[keys[i]];
+                for (var j = list.length - 1; j >= 0; j--) {
+                    if (list[j].w === 2) {
+                        return { bodyTag: tag, body: PB.parse(list[j].v) };
+                    }
+                }
+            }
+        }
+        return { bodyTag: 0, body: null };
+    }
+
+    function decodeActivityChild(m) {
+        var head = decodeActivityHead(PB.sub(m, 1));
+        var detected = detectActivityBody(m);
+        var supported = SUPPORTED_ACTIVITY_BODY_TAGS.indexOf(detected.bodyTag) >= 0;
+        return {
+            head: head,
+            bodyTag: detected.bodyTag,
+            bodyName: ACTIVITY_BODY_NAMES[detected.bodyTag] || '',
+            supported: supported,
+            body: detected.body
+        };
+    }
+
+    function* operateActivity(activityId, cmd, fieldTag, payloadWriter, summary, desc, bodyTag) {
+        if (state.tripped || !state.cfg.welfare.autoActivity) { return null; }
+        yield sleep(randInt(state.cfg.delayMin, state.cfg.delayMax));
+        if (state.tripped || !state.cfg.welfare.autoActivity) { return null; }
+        var w = new PB.Writer().int(1, activityId).int(2, cmd);
+        if (fieldTag > 0) {
+            var payloadBytes = payloadWriter
+                ? (typeof payloadWriter.finish === 'function' ? payloadWriter.finish() : payloadWriter)
+                : new Uint8Array(0);
+            w.tag(fieldTag, 2).varint(payloadBytes.length).raw(payloadBytes);
+        }
+        var result = yield rpc(SVC.activity, 'Operate', w.finish(), PB.parse, 'Operate');
+        if (!result.ok) {
+            warn('活动操作跳过 activityId=' + activityId + ' cmd=' + cmd + ' bodyTag=' + (bodyTag || 0) +
+                (desc ? '（' + desc + '）' : '') + '：' + result.error);
+            return null;
+        }
+        markRoundChange('ActivityOperate');
+        if (summary) { summary.activityClaimed++; }
+        log('活动领奖 id=' + activityId + ' cmd=' + cmd + (desc ? '（' + desc + '）' : ''));
+        return result.data || {};
+    }
+
+    function* claimSingleActivity(item, summary, sharedSet) {
+        var actId = item.head.id;
+        if (!(actId > 0)) { return; }
+        var bodyTag = item.bodyTag;
+        var body = item.body;
+        var name = item.head.name || item.bodyName || String(bodyTag);
+
+        if (bodyTag === 103) { // daily_signin
+            if (!PB.bool(body, 1)) {
+                var rewards = PB.list(body, 2);
+                var rewardId = 0;
+                for (var ri = 0; ri < rewards.length; ri++) {
+                    var rid = PB.int(rewards[ri], 1);
+                    if (rid > 0) { rewardId = rid; break; }
+                }
+                if (rewardId > 0) {
+                    yield* operateActivity(actId, 4, 103, new PB.Writer().int(1, rewardId), summary, name, bodyTag);
+                }
+            }
+        } else if (bodyTag === 123) { // newbie_open
+            var days = PB.list(body, 4);
+            if (days.some(function (d) { return PB.int(d, 2) === 2; })) {
+                yield* operateActivity(actId, 77, 175, null, summary, name, bodyTag);
+            }
+        } else if (bodyTag === 119) { // wish_sign
+            var remaining = PB.int(body, 1);
+            var pending = PB.sub(body, 3);
+            var pendingId = pending ? PB.int(pending, 1) : 0;
+            if (pending && PB.int(pending, 2) > 0 && pendingId > 0) {
+                yield* operateActivity(actId, 52, 152, new PB.Writer().int(1, pendingId), summary, name, bodyTag);
+            } else if (remaining > 0) {
+                var drawn = yield* operateActivity(actId, 51, 151, new PB.Writer().int(1, 1), summary, name + '·抽签', bodyTag);
+                if (drawn) {
+                    yield* operateActivity(actId, 52, 152, new PB.Writer().int(1, 1), summary, name + '·领奖', bodyTag);
+                }
+            }
+        } else if (bodyTag === 124) { // task
+            var tasks = PB.list(body, 1);
+            var tiers = PB.list(body, 3);
+            for (var ti = 0; ti < tasks.length && !state.tripped; ti++) {
+                var t = tasks[ti];
+                if (PB.int(t, 4) === 1 && SHARE_TASK_RE.test(PB.str(t, 6))) {
+                    yield* reportSelfShare(DAY_SHARE_ID, sharedSet);
+                }
+            }
+            for (var ti2 = 0; ti2 < tasks.length && !state.tripped; ti2++) {
+                var t2 = tasks[ti2];
+                if (PB.int(t2, 4) === 2) {
+                    yield* operateActivity(actId, 82, 182, new PB.Writer().int(1, PB.int(t2, 1)), summary, name + '·任务', bodyTag);
+                }
+            }
+            for (var tri = 0; tri < tiers.length && !state.tripped; tri++) {
+                var tier = tiers[tri];
+                if (PB.int(tier, 4) === 2) {
+                    yield* operateActivity(actId, 83, 183, new PB.Writer().int(1, PB.int(tier, 1)), summary, name + '·阶段', bodyTag);
+                }
+            }
+        } else if (bodyTag === 126) { // global_count
+            var gcTiers = PB.list(body, 2);
+            for (var gci = 0; gci < gcTiers.length && !state.tripped; gci++) {
+                var gct = gcTiers[gci];
+                if (PB.int(gct, 4) === 2) {
+                    yield* operateActivity(actId, 85, 185, new PB.Writer().int(1, PB.int(gct, 1)), summary, name, bodyTag);
+                }
+            }
+        } else if (bodyTag === 112) { // progress_reward
+            if (!PB.bool(body, 4)) {
+                var steps = PB.list(body, 2);
+                for (var pi = 0; pi < steps.length && !state.tripped; pi++) {
+                    var step = steps[pi];
+                    if (PB.int(step, 4) === 2 && !PB.bool(step, 5)) {
+                        yield* operateActivity(actId, 25, 125, new PB.Writer().int(1, PB.int(step, 1)), summary, name, bodyTag);
+                    }
+                }
+            }
+        } else if (bodyTag === 110) { // mega_event
+            if (item.head.hasRedDot) {
+                yield* operateActivity(actId, 21, 119, null, summary, name, bodyTag);
+            }
+        } else if (bodyTag === 122) { // growth_fund
+            var unlocked = PB.bool(body, 1);
+            var gfTiers = PB.list(body, 3);
+            for (var gfi = 0; gfi < gfTiers.length && !state.tripped; gfi++) {
+                var gft = gfTiers[gfi];
+                if (PB.int(gft, 4) !== 2) { continue; }
+                var freeAvail = !PB.bool(gft, 6) && PB.list(gft, 5).length > 0;
+                var paidAvail = unlocked && !PB.bool(gft, 7) && PB.list(gft, 3).length > 0;
+                if (freeAvail || paidAvail) {
+                    yield* operateActivity(actId, 76, 200, new PB.Writer().int(1, PB.int(gft, 1)), summary, name, bodyTag);
+                }
+            }
+        } else if (bodyTag === 120) { // share_reward
+            var sum = PB.sub(body, 1);
+            var daily = sum && PB.sub(sum, 3);
+            var milestones = sum ? PB.list(sum, 5) : [];
+            if (daily && !PB.bool(daily, 2)) {
+                yield* operateActivity(actId, 70, 153, null, summary, name + '·每日分享', bodyTag);
+            }
+            if (daily && !PB.bool(daily, 3)) {
+                yield* operateActivity(actId, 74, 157, null, summary, name + '·每日领奖', bodyTag);
+            }
+            if (milestones.some(function (m) { return PB.int(m, 4) === 2; })) {
+                yield* operateActivity(actId, 71, 154, null, summary, name + '·里程碑', bodyTag);
+            }
+        } else if (bodyTag === 116) { // charity_flower
+            var shareStatus = PB.int(body, 6);
+            var personal = PB.list(body, 9);
+            if (shareStatus === 1 || shareStatus === 2) {
+                yield* operateActivity(actId, 35, 134, null, summary, name + '·分享', bodyTag);
+            }
+            for (var cfi = 0; cfi < personal.length && !state.tripped; cfi++) {
+                var pr = personal[cfi];
+                if (PB.bool(pr, 3) && !PB.bool(pr, 4)) {
+                    yield* operateActivity(actId, 37, 136, new PB.Writer().int(1, PB.int(pr, 1)), summary, name + '·个人奖励', bodyTag);
+                }
+            }
+        } else if (bodyTag === 130) { // maple_market
+            var mmDaily = PB.sub(body, 1);
+            var red = PB.sub(body, 4);
+            if (mmDaily && !PB.bool(mmDaily, 1)) {
+                yield* operateActivity(actId, 91, 191, null, summary, name + '·每日1', bodyTag);
+            }
+            if (mmDaily && !PB.bool(mmDaily, 2)) {
+                yield* operateActivity(actId, 98, 198, null, summary, name + '·每日2', bodyTag);
+            }
+            if (red && PB.bool(red, 6)) {
+                yield* operateActivity(actId, 99, 199, null, summary, name + '·红包', bodyTag);
+            }
+        } else if (bodyTag === 125) { // invite_friend
+            var invTiers = PB.list(body, 1);
+            for (var ii = 0; ii < invTiers.length && !state.tripped; ii++) {
+                var it = invTiers[ii];
+                if (PB.int(it, 4) === 2) {
+                    yield* operateActivity(actId, 84, 184, new PB.Writer().int(1, PB.int(it, 1)), summary, name, bodyTag);
+                }
+            }
+        } else if (bodyTag === 131) { // invite_gift
+            var giftTiers = PB.list(body, 2);
+            if (giftTiers.some(function (t) { return PB.int(t, 4) === 2; })) {
+                yield* operateActivity(actId, 110, 210, null, summary, name, bodyTag);
+            }
+        }
+    }
+
+    function* activityCycle(summary, sharedSet) {
+        var nowMs = ts();
+        var getGroupCount = 0;
+        var scenes = [];
+        var activeChildren = [];
+        var seenChildIds = Object.create(null);
+        var shareSeen = sharedSet || Object.create(null);
+
+        for (var si = 0; si < 2 && !state.tripped; si++) {
+            var sceneId = si === 0 ? SCENE_OLD_FARM : SCENE_BIG_FARM;
+            var reply = yield* optionalCall(SVC.activity, 'List', new PB.Writer().int(1, sceneId));
+            if (!reply) { continue; }
+            var rawGroups = PB.list(reply, 1);
+            var rawSummaries = PB.list(reply, 2);
+            var groups = [];
+            for (var gi = 0; gi < rawGroups.length && !state.tripped; gi++) {
+                var rawGroup = rawGroups[gi];
+                var groupHead = decodeActivityHead(PB.sub(rawGroup, 1));
+                if (!groupHead) { continue; }
+                var rawChildren = PB.list(rawGroup, 2);
+                if (!rawChildren.length && isActivityActive(groupHead, nowMs, false) && getGroupCount < 6) {
+                    var targetGroupId = groupHead.groupId || groupHead.id;
+                    if (targetGroupId > 0) {
+                        getGroupCount++;
+                        var groupReply = yield* optionalCall(SVC.activity, 'GetGroup', new PB.Writer().int(1, targetGroupId));
+                        var fetchedGroup = groupReply && PB.sub(groupReply, 1);
+                        if (fetchedGroup) {
+                            rawChildren = PB.list(fetchedGroup, 2);
+                        }
+                    }
+                }
+                var children = rawChildren.map(decodeActivityChild);
+                groups.push({ head: groupHead, children: children });
+                if (isActivityActive(groupHead, nowMs, false)) {
+                    for (var ci = 0; ci < children.length; ci++) {
+                        var child = children[ci];
+                        if (!child.head || !isActivityActive(child.head, nowMs, false)) { continue; }
+                        var cid = String(child.head.id);
+                        if (child.head.id > 0 && !seenChildIds[cid]) {
+                            seenChildIds[cid] = true;
+                            activeChildren.push(child);
+                        }
+                    }
+                }
+            }
+            var allActivities = rawSummaries.map(decodeActivitySummary).filter(Boolean);
+            scenes.push({ scene: sceneId, groups: groups, allActivities: allActivities });
+        }
+
+        if (state.cfg.activityMonitor === true && scenes.length) {
+            var bridge = (G.__qqFarmBridge && typeof G.__qqFarmBridge.reportActivities === 'function')
+                ? G.__qqFarmBridge
+                : (G.bridge && typeof G.bridge.reportActivities === 'function' ? G.bridge : null);
+            reportActivitySnapshot(scenes, bridge);
+        }
+
+        if (!state.cfg.welfare.autoActivity || state.tripped) { return; }
+
+        for (var ai = 0; ai < activeChildren.length && !state.tripped && state.cfg.welfare.autoActivity; ai++) {
+            var item = activeChildren[ai];
+            if (!item.supported || !item.body) { continue; }
+            yield* claimSingleActivity(item, summary, shareSeen);
+        }
+    }
+
+    function decodeRareCard(m) {
+        return {
+            slot: PB.int(m, 1), itemId: PB.int(m, 2), itemCount: PB.int(m, 3),
+            costItemId: PB.int(m, 4), unitPrice: PB.int(m, 5)
+        };
+    }
+
+    function* rareShopGold() {
+        // 普通背包未返回金币时，余额未知，不按零处理。
+        var reply = yield* optionalCall(SVC.item, 'Bag', new PB.Writer());
+        var bag = reply && PB.sub(reply, 1);
+        if (!bag) { return null; }
+        var items = decodeItems(bag, 1);
+        for (var i = 0; i < items.length; i++) {
+            if (items[i].id === CURRENCY_GOLD) { return items[i].count; }
+        }
+        return null;
+    }
+
+    function* rareShopCycle(summary) {
+        var shopId = SHOP_TYPE_RARE_SEED;
+        var info = yield* optionalCall(SVC.shop, 'RefreshShopInfo', new PB.Writer().int(1, shopId));
+        if (!info) { return; }
+        var version = PB.int(info, 1), cards = PB.list(info, 2).map(decodeRareCard);
+        var gold;
+        for (var i = 0; i < cards.length && !state.tripped; i++) {
+            var card = cards[i], currency = card.costItemId, want = card.itemCount;
+            if (!(want > 0) || !Number.isSafeInteger(want) || !Number.isSafeInteger(currency)) { continue; }
+            if (currency === CURRENCY_DIAMOND || currency === CURRENCY_COUPON) { continue; }
+            if (card.unitPrice > 0 && !(currency > 0)) { continue; }
+            var paidGold = currency === CURRENCY_GOLD && card.unitPrice > 0;
+            if (paidGold) {
+                if (gold === undefined) { gold = yield* rareShopGold(); }
+                if (gold !== null) { want = Math.min(want, Math.floor(gold / card.unitPrice)); }
+                if (want <= 0) { log('稀有商店金币不足，跳过 slot=' + card.slot); continue; }
+            }
+            yield sleep(randInt(state.cfg.delayMin, state.cfg.delayMax));
+            if (state.tripped || !state.cfg.welfare.rareShop) { return; }
+            var request = new PB.Writer().int(1, shopId).int(2, version).int(3, card.slot).int(4, want);
+            if (!(yield* optionalCall(SVC.shop, 'RefreshShopBuy', request))) { continue; }
+            var cost = want * card.unitPrice;
+            if (paidGold && gold !== null) { gold -= cost; }
+            markRoundChange('RefreshShopBuy');
+            summary.rareShopBought += want;
+            log('稀有商店购买 slot=' + card.slot + ' itemId=' + card.itemId + ' 数量=' + want +
+                ' 花费=' + cost + ' 货币=' + currency);
+        }
     }
 
     function recordReward(summary, key, count) {
@@ -2736,6 +3308,9 @@
         if (!state.tripped && cfg.mallDailyFree) { yield claimMallDailyFree(summary); }
         if (!state.tripped && cfg.dailyShare) { yield claimDailyShare(summary); }
         if (!state.tripped && cfg.mysteryShop) { yield mysteryShopCycle(summary); }
+        if (!state.tripped && cfg.rareShop) {
+            try { yield* rareShopCycle(summary); } catch (e) { warn('稀有商店跳过：' + e); }
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -2858,8 +3433,8 @@
             startedAt: ts(),
             durationMs: 0,
             lands: 0, harvested: 0, removed: 0, watered: 0, weeded: 0, insect: 0, planted: 0, sold: 0,
-            farmTasks: 0, activeChests: 0, mallFree: 0, shareClaimed: 0, mysteryBought: 0,
-            ranchRanches: 0, ranchAnimals: 0, ranchHarvested: 0, ranchPlaced: 0, ranchCleaned: 0, ranchFed: 0, ranchGrass: 0, ranchTasks: 0,
+            farmTasks: 0, activeChests: 0, mallFree: 0, shareClaimed: 0, mysteryBought: 0, rareShopBought: 0, activityClaimed: 0,
+            ranchRanches: 0, ranchAnimals: 0, ranchHarvested: 0, ranchProduced: 0, ranchPlaced: 0, ranchCleaned: 0, ranchFed: 0, ranchGrass: 0, ranchTasks: 0,
             mailClaimed: 0, friendHarvested: 0, friendRanchStolen: 0,
             skippedRanch: '',
             errors: 0
@@ -2879,12 +3454,15 @@
         if (sm.farmTasks) { parts.push('农场任务' + sm.farmTasks); }
         if (sm.activeChests) { parts.push('活跃宝箱' + sm.activeChests); }
         if (sm.ranchHarvested) { parts.push('牧场收获' + sm.ranchHarvested); }
+        if (sm.ranchProduced) { parts.push('赶生产' + sm.ranchProduced); }
         if (sm.mailClaimed) { parts.push('邮件奖励' + sm.mailClaimed); }
         if (sm.friendHarvested) { parts.push('好友作物' + sm.friendHarvested); }
         if (sm.friendRanchStolen) { parts.push('好友牧场产物' + sm.friendRanchStolen); }
         if (sm.mallFree) { parts.push('商城福利' + sm.mallFree); }
         if (sm.shareClaimed) { parts.push('每日分享' + sm.shareClaimed); }
+        if (sm.rareShopBought) { parts.push('稀有商店' + sm.rareShopBought); }
         if (sm.mysteryBought) { parts.push('神秘商人' + sm.mysteryBought); }
+        if (sm.activityClaimed) { parts.push('活动领奖' + sm.activityClaimed); }
         if (sm.ranchPlaced) { parts.push('补养' + sm.ranchPlaced); }
         if (sm.ranchCleaned) { parts.push('清扫' + sm.ranchCleaned); }
         if (sm.ranchFed) { parts.push('喂食' + sm.ranchFed); }
@@ -2985,6 +3563,46 @@
         else { emitStatus(); }
     }
 
+    // Accept already decoded, read-only scene snapshots. Never initiate network traffic here.
+    function reportActivitySnapshot(scenes, bridge) {
+        if (state.cfg.activityMonitor !== true || !Array.isArray(scenes)) { return; }
+        var seen = Object.create(null), entries = [], now = Date.now();
+        function millis(t) { return t < 1e12 ? t * 1000 : t; }
+        function active(item, summary) {
+            return item && (summary || item.status === 1 || item.status === 3) &&
+                (!item.startTime || millis(item.startTime) <= now) && (!item.endTime || millis(item.endTime) > now);
+        }
+        function add(head, scene, groupId, child) {
+            var id = String(head.id);
+            if (!/^[1-9]\d{0,18}$/.test(id) || seen[id] || entries.length >= 100) { return; }
+            seen[id] = true;
+            entries.push({ id: id, scene: scene, groupId: String(head.groupId || groupId || 0),
+                name: String(head.name || id).slice(0, 80), type: Number(head.type || 0),
+                bodyTag: Number(child && child.bodyTag || 0), bodyName: String(child && child.bodyName || '').slice(0, 48),
+                supported: !!child && child.supported === true, startTime: Number(head.startTime || 0),
+                endTime: Number(head.endTime || 0), status: Number(head.status || 0) });
+        }
+        var valid = scenes.filter(function (s) { return s && (s.scene === 1 || s.scene === 2); });
+        if (!valid.length) { return; }
+        valid.forEach(function (s) {
+            (s.groups || []).forEach(function (group) {
+                if (!group || !active(group.head)) { return; }
+                (group.children || []).forEach(function (child) {
+                    if (child && active(child.head)) { add(child.head, s.scene, group.head.id, child); }
+                });
+                add(group.head, s.scene);
+            });
+        });
+        valid.forEach(function (s) {
+            (s.allActivities || []).forEach(function (item) {
+                if (active(item, true)) { add(item, s.scene); }
+            });
+        });
+        var json = JSON.stringify(entries);
+        if (bridge && typeof bridge.reportActivities === 'function') { bridge.reportActivities(json); }
+        else { emit({ type: 'activity_report', activities_json: json }); }
+    }
+
     function runOnce(reason) {
         if (state.busy) {
             warn('上一轮巡检尚未结束，忽略本次触发');
@@ -3023,11 +3641,12 @@
         emitStatus();
         log('开始巡检（' + (reason === 'resume_due' ? '恢复补跑' : automated ? '定时' : '手动') + '）');
         return co(function* () {
+            var sharedSet = Object.create(null);
             if (inspectFarm) {
                 yield farmCycle(summary);
             }
             if (!state.tripped && cfg.farm.dailyTask) {
-                summary.farmTasks += yield claimTasks(SCENE_OLD_FARM, TASK_TYPE_FARM_DAILY, '农场每日', summary);
+                summary.farmTasks += yield claimTasks(SCENE_OLD_FARM, TASK_TYPE_FARM_DAILY, '农场每日', summary, sharedSet);
                 if (!state.tripped) { yield claimFarmActive(summary); }
             }
             if (!state.tripped && inspectRanch) {
@@ -3035,10 +3654,13 @@
                 yield ranchCycle(summary);
             }
             if (!state.tripped && cfg.ranch.enabled && cfg.ranch.dailyTask) {
-                summary.ranchTasks += yield claimTasks(SCENE_BIG_FARM, TASK_TYPE_RANCH_DAILY, '牧场每日', summary);
+                summary.ranchTasks += yield claimTasks(SCENE_BIG_FARM, TASK_TYPE_RANCH_DAILY, '牧场每日', summary, sharedSet);
             }
-            if (!state.tripped && (cfg.welfare.mallDailyFree || cfg.welfare.dailyShare || cfg.welfare.mysteryShop)) {
+            if (!state.tripped && (cfg.welfare.mallDailyFree || cfg.welfare.dailyShare || cfg.welfare.mysteryShop || cfg.welfare.rareShop)) {
                 yield welfareCycle(summary);
+            }
+            if (!state.tripped && (state.cfg.welfare.autoActivity || state.cfg.activityMonitor)) {
+                try { yield* activityCycle(summary, sharedSet); } catch (e) { warn('活动领取跳过：' + e); }
             }
             if (!state.tripped && state.cfg.welfare.claimMail) {
                 try { yield* mailCycle(summary); } catch (e) { warn('邮件领取跳过：' + e); }
@@ -3236,6 +3858,7 @@
         version: BOT_VERSION,
         getDiagnostics: getDiagnostics,
         updateConfig: updateConfig,
+        reportActivitySnapshot: reportActivitySnapshot,
         setHeadlessMute: setHeadlessMute,
         runOnce: function (reason) { return runOnce(reason || 'manual'); },
         startLoop: function () { return startLoop(false); },

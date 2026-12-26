@@ -104,6 +104,8 @@ class GameOverlayController(private val activity: Activity) {
     private lateinit var swFarmTask: ToggleRow
     private lateinit var swRanch: ToggleRow
     private lateinit var swRanchTask: ToggleRow
+    private lateinit var swRareShop: ToggleRow
+    private lateinit var swAutoActivity: ToggleRow
     private lateinit var swClaimMail: ToggleRow
     private lateinit var swFriendSteal: ToggleRow
     private lateinit var swWelfare: ToggleRow
@@ -458,6 +460,18 @@ class GameOverlayController(private val activity: Activity) {
             GameHooks.saveAndPush(c)
         }
 
+        swRareShop = addSwitch("稀有商店") { checked ->
+            val c = GameHooks.currentConfig()
+            c.rareShop = checked
+            GameHooks.saveAndPush(c)
+        }
+
+        swAutoActivity = addSwitch("活动领奖") { checked ->
+            val c = GameHooks.currentConfig()
+            c.autoActivity = checked
+            GameHooks.saveAndPush(c)
+        }
+
         swClaimMail = addSwitch("自动领取邮件奖励") { checked ->
             val c = GameHooks.currentConfig()
             c.claimMail = checked
@@ -716,6 +730,8 @@ class GameOverlayController(private val activity: Activity) {
         swFarmTask.setCheckedSilently(c.farmDailyTask)
         swRanch.setCheckedSilently(c.ranchHarvest || c.ranchPlace || c.ranchFeed || c.ranchCleanStroke)
         swRanchTask.setCheckedSilently(c.ranchDailyTask)
+        swRareShop.setCheckedSilently(c.rareShop)
+        swAutoActivity.setCheckedSilently(c.autoActivity)
         swClaimMail.setCheckedSilently(c.claimMail)
         swFriendSteal.setCheckedSilently(c.friendSteal)
         swWelfare.setCheckedSilently(c.mallDailyFree || c.dailyShare || c.mysteryShop)

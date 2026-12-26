@@ -127,9 +127,18 @@
     </string-array>
     <string name="ranch_clean">自动清扫牧场</string>
     <string name="scope_note">默认仅操作自家农牧场；开启好友收取后将按随机延迟收取可偷好友的作物与产物，请自行评估风控风险。</string>
+    <string name="rare_shop">每日购买稀有商店</string>
+    <string name="rare_shop_hint">自动买光「稀有」页的免费、金币等商品，不花钻石或点券，不刷新货架。</string>
+    <string name="auto_activity">自动参与农牧场活动</string>
+    <string name="auto_activity_hint">自动完成农场与牧场通用活动的签到、任务、进度与分享领奖，分享仅上报自身，不消耗钻石或点券</string>
     <string name="claim_mail">自动领取邮件奖励</string>
     <string name="friend_eyebrow">FRIEND INTERACTION</string>
     <string name="friend_title">好友互动</string>
     <string name="friend_steal_hint">每轮农场与牧场各最多访问 20 位可偷好友，不参与自家成熟提醒；开启前请自行评估风控风险。</string>
     <string name="friend_steal">自动收取可偷农场作物与牧场产物（默认关闭）</string>
+    <string name="activity_monitor">检测新活动并推送通知</string>
+    <string name="activity_monitor_hint">巡检发现农牧场新上线活动时发送系统通知，提示活动名称、场景与适配状态</string>
+    <string name="activity_test">测试活动通知</string>
+    <string name="activity_reset">重置活动记录</string>
+    <string name="activity_hide">隐藏选项</string>
 </resources>

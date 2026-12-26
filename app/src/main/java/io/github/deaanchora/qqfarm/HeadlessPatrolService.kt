@@ -242,6 +242,10 @@ class HeadlessPatrolService : Service() {
 
     private fun handleLoopback(req: org.json.JSONObject): org.json.JSONObject {
         val op = req.optString("op")
+        if (op == "activity_report") {
+            ActivityMonitor.handleReport(applicationContext, req.optString("activities_json", ""))
+            return org.json.JSONObject().put("ok", true)
+        }
         val intent = when (op) {
             "enter" -> Intent(FreeformRules.ENTER)
                 .putExtra("task_id", req.optInt("task_id", -1))

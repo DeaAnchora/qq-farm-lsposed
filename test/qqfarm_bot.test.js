@@ -219,7 +219,8 @@ function makeServer() {
             case 'GetBag':
             case 'GetMallListBySlotType':
             case 'CheckCanShare':
-            case 'GetActiveNPC': return reply(EMPTY);
+            case 'GetActiveNPC':
+            case 'List': return reply(EMPTY);
             case 'ShopProfiles': {
                 stats.shopProfiles++;
                 return reply(new W().msg(1, new W().int(1, 55).int(3, 2).str(2, '种子商店')).finish());
@@ -1159,7 +1160,7 @@ test('配置同步：updateConfig 生效并影响执行分支', async () => {
         enabled: false, delayMin: 0, delayMax: 0,
         farm: { harvest: false, removeDead: false, care: false, plant: false, sell: false, dailyTask: false },
         ranch: { enabled: false, harvest: false, place: false, feed: false, cleanStroke: false, dailyTask: false },
-        welfare: { mallDailyFree: false, dailyShare: false, mysteryShop: false, claimMail: false }
+        welfare: { mallDailyFree: false, dailyShare: false, mysteryShop: false, rareShop: false, autoActivity: false, claimMail: false }
     });
     await env.api.runOnce('test');
     assert.strictEqual(server.calls.length, 0, '全部关闭时不应发送任何请求');
@@ -1204,13 +1205,13 @@ test('PB 编解码：请求字节可被独立实现解析（往返一致）', as
 });
 
 // New features use separately constructed protobuf fixtures, not the bot's writer.
-const WELFARE_OFF = { mallDailyFree: false, dailyShare: false, mysteryShop: false, claimMail: false };
+const WELFARE_OFF = { mallDailyFree: false, dailyShare: false, mysteryShop: false, rareShop: false, autoActivity: false, claimMail: false };
 const FARM_OFF = { harvest: false, removeDead: false, care: false, plant: false, sell: false, dailyTask: false };
 const RANCH_OFF = { enabled: false, harvest: false, place: false, feed: false, cleanStroke: false, dailyTask: false };
 function scenario(handlers, config = {}, sandboxExtra) {
     const calls = [];
     const env = bootFarm({ handle(payload, method, service) {
-        const call = { method, service, m: parse(payload) };
+        const call = { method, service, m: parse(payload), bytes: Array.from(payload) };
         calls.push(call);
         const handler = handlers[method];
         if (!handler) return { code: 404, body: EMPTY, message: 'unexpected ' + method };
@@ -1734,12 +1735,73 @@ test('Mystery shop: buys each unpurchased card and continues after an insufficie
     assert.strictEqual(env.api.__internals.state.tripped, false);
 });
 
+const RARE_ONLY = { welfare: { ...WELFARE_OFF, rareShop: true } };
+function rareShelf(...slots) {
+    const reply = new W().int(1, 301);
+    for (const [slot, left, currency, price, discount] of slots) {
+        reply.msg(2, new W().int(1, slot).int(2, 20000 + slot).int(3, left).int(4, currency)
+            .int(5, price).int(7, 999).str(8, discount));
+    }
+    return reply.finish();
+}
+
+test('Rare shop: default on, filters restricted currencies even at zero price and sends exact shelf fields', async () => {
+    const { rareShop, ...legacy } = WELFARE_OFF;
+    const env = scenario({
+        RefreshShopInfo: () => rareShelf([1, 3, 1001, 25, '5折'], [2, 4, 1004, 1, '7.5折'],
+            [3, 5, 1002, 2], [4, 0, 1001, 1], [5, 1, 0, 0], [6, 2, 0, 10],
+            [7, 1, 1004, 0], [8, 1, 1002, 0], [130, 150, 1010, 2]),
+        Bag: () => EMPTY, RefreshShopBuy: () => EMPTY
+    }, { welfare: legacy });
+    assert.strictEqual((await env.run()).rareShopBought, 154);
+    const shop = env.calls.filter(c => c.method !== 'Bag');
+    assert.ok(shop.every(c => c.service === 'gamepb.shoppb.ShopService'));
+    assert.deepStrictEqual(shop.map(c => c.method), ['RefreshShopInfo', 'RefreshShopBuy', 'RefreshShopBuy', 'RefreshShopBuy']);
+    assert.deepStrictEqual(shop.map(c => c.bytes), [[8, 8], ...[[1, 3], [5, 1], [130, 150]].map(([slot, count]) =>
+        Array.from(new W().int(1, 8).int(2, 301).int(3, slot).int(4, count).finish()))]);
+    assert.strictEqual(findCalls(env.calls, 'RefreshShopRefresh').length, 0);
+    assert.match(env.api.__internals.state.lastSummary, /稀有商店154/);
+});
+
+test('Rare shop: gold budget clamps across slots and skips unaffordable items', async () => {
+    const env = scenario({
+        RefreshShopInfo: () => rareShelf([1, 2, 1001, 10], [2, 8, 1001, 5], [3, 1, 1001, 3]),
+        Bag: () => bagReply([[1001, 32]]), RefreshShopBuy: () => EMPTY
+    }, RARE_ONLY);
+    assert.strictEqual((await env.run()).rareShopBought, 4);
+    assert.deepStrictEqual(findCalls(env.calls, 'RefreshShopBuy').map(c => [PBQ.num(c.m, 3), PBQ.num(c.m, 4)]), [[1, 2], [2, 2]]);
+    assert.ok(env.logs.some(line => line.includes('金币不足')));
+});
+
+test('Rare shop: disabled while other welfare runs', async () => {
+    const env = scenario({ GetActiveNPC: () => EMPTY }, { welfare: { ...WELFARE_OFF, mysteryShop: true } });
+    assert.strictEqual((await env.run()).rareShopBought, 0);
+    assert.deepStrictEqual(env.calls.map(c => c.method), ['GetActiveNPC']);
+});
+
+test('Rare shop: failed buys preserve budget and do not trip the circuit', async () => {
+    const env = scenario({
+        RefreshShopInfo: () => rareShelf([1, 2, 1001, 10], [2, 2, 1001, 10]),
+        Bag: () => bagReply([[1001, 20]]),
+        RefreshShopBuy: ({m}) => PBQ.num(m, 3) === 1 ? { code: 401, message: 'RefreshShopSoldOut' } : EMPTY
+    }, RARE_ONLY);
+    const summary = await env.run();
+    assert.deepStrictEqual([summary.rareShopBought, summary.errors], [2, 0]);
+    assert.strictEqual(findCalls(env.calls, 'RefreshShopBuy').length, 2);
+    assert.strictEqual(env.api.__internals.state.tripped, false);
+});
+
 function ranchDetail(id, capacity, type, animals) {
     const w = new W().int(1, id).int(2, capacity).int(3, animals.length).int(6, type);
     animals.forEach((animal, i) => w.msg(4, buildAnimal(id, i, 1000 + i, animal.id, 5, { ...animal, canHarvest: animal.ready })));
     return w;
 }
-function placedItems(call) { return PBQ.subs(call.m, 1).map(p => [PBQ.num(p, 1), PBQ.num(p, 2), PBQ.num(p, 3)]); }
+function placedItems(call) {
+    return PBQ.subs(call.m, 1).map(p => {
+        assert.strictEqual(PBQ.num(p, 3), 0, 'Dec-25 PlaceAnimalItem must leave tag 3 (giant_cub_item_id) at 0');
+        return [PBQ.num(p, 1), PBQ.num(p, 2), PBQ.num(p, 4)];
+    });
+}
 
 test('Plant: five unplantable owned seeds do not block alternate planting, ranch, or welfare', async () => {
     const rejected = [20108, 20193, 20251, 20307, 20516];
@@ -1765,7 +1827,7 @@ test('Plant: five unplantable owned seeds do not block alternate planting, ranch
         }, {
             errorThreshold: 5, farm: { ...FARM_OFF, plant: true },
             ranch: { ...RANCH_OFF, enabled: true, harvest: true },
-            welfare: { mallDailyFree: true, dailyShare: true, mysteryShop: true }
+            welfare: { mallDailyFree: true, dailyShare: true, mysteryShop: true, rareShop: false }
         });
         exposeTables(env, { Plant: { configs: [...rejected, usable].map(seed_id => ({ seed_id, grow_phases: '1:86400' })) } });
         const summary = await env.run();
@@ -1817,7 +1879,7 @@ test('Ranch: refreshes after harvest; uses compatible giant from bag, then highe
     assert.strictEqual(summary.ranchHarvested, 2);
     assert.strictEqual(summary.ranchPlaced, 2);
     assert.deepStrictEqual(env.calls.map(c => c.method), [
-        'GetRanchDetail', 'HarvestRanch', 'GetRanchDetail', 'Bag', 'GetBag', 'ShopProfiles', 'ShopInfo', 'BuyGoods', 'PlaceAnimal', 'GetRanchDetail'
+        'AllCells', 'GetRanchDetail', 'HarvestRanch', 'GetRanchDetail', 'Bag', 'GetBag', 'ShopProfiles', 'ShopInfo', 'BuyGoods', 'PlaceAnimal', 'GetRanchDetail'
     ]);
     assert.strictEqual(PBQ.num(findCalls(env.calls, 'GetRanchDetail')[1].m, 1), 0);
     assert.strictEqual(PBQ.num(findCalls(env.calls, 'GetBag')[0].m, 1), 2);
@@ -1845,7 +1907,7 @@ test('Ranch: placement runs without harvest and uses captured cub helper and exi
         });
     });
     assert.strictEqual((await env.run()).ranchPlaced, 1);
-    assert.deepStrictEqual(env.calls.map(c => c.method), ['GetRanchDetail', 'Bag', 'GetBag', 'PlaceAnimal', 'GetRanchDetail']);
+    assert.deepStrictEqual(env.calls.map(c => c.method), ['AllCells', 'GetRanchDetail', 'Bag', 'GetBag', 'PlaceAnimal', 'GetRanchDetail']);
     assert.deepStrictEqual(placedItems(findCalls(env.calls, 'PlaceAnimal')[0]), [[9001, 70, 0]]);
 });
 
@@ -2421,6 +2483,558 @@ test('好友：农场单轮访问上限及未加载牧场保护', async () => {
 // ---------------------------------------------------------------------------
 // E. 运行
 // ---------------------------------------------------------------------------
+test('Activity monitor: disabled by default, opt-in only', () => {
+    const { api } = loadBot();
+    const reports = [];
+    const bridge = { reportActivities: json => reports.push(JSON.parse(json)) };
+    const scenes = [{ scene: 1, allActivities: [{ id: 1, name: 'A' }] }];
+    api.reportActivitySnapshot(scenes, bridge);
+    assert.strictEqual(reports.length, 0);
+    api.updateConfig({ enabled: false, activityMonitor: true });
+    api.reportActivitySnapshot(scenes, bridge);
+    assert.strictEqual(reports.length, 1);
+    api.updateConfig({ enabled: false, activityMonitor: false });
+    api.reportActivitySnapshot(scenes, bridge);
+    assert.strictEqual(reports.length, 1);
+});
+
+test('Activity monitor: prefer active children to summaries across scenes and preserve int64 IDs', () => {
+    const { api } = loadBot();
+    api.updateConfig({ enabled: false, activityMonitor: true });
+    const id = '9007199254740993';
+    let report;
+    api.reportActivitySnapshot([
+        { scene: 1, allActivities: [{ id }, { id: 2 }, { id: 3, endTime: 1 }] },
+        { scene: 2, groups: [{ head: { id: 4, status: 3 }, children: [
+            { head: { id, status: 1 }, bodyTag: 135 }, { head: { id: 5, status: 2 } },
+            { head: { id: 6, status: 1, startTime: Date.now() + 60000 } }
+        ] }] }
+    ], { reportActivities: json => { report = JSON.parse(json); } });
+    assert.deepStrictEqual(report.map(x => x.id), [id, '4', '2']);
+    assert.strictEqual(report[0].scene, 2);
+    assert.strictEqual(report[0].bodyTag, 135);
+    assert.strictEqual(report[0].supported, false);
+});
+
+// ---------------------------------------------------------------------------
+// Activity auto-claim + live discovery + self-only share tests
+// ---------------------------------------------------------------------------
+function actHead(id, { groupId = 0, type = 0, name = 'Act' + id, startTime = 0, endTime = 0, status = 1, hasRedDot = false } = {}) {
+    return new W().int(1, id).int(2, groupId).int(3, type).str(4, name)
+        .int(6, startTime).int(7, endTime).int(20, status).bool(23, hasRedDot);
+}
+
+function actChild(headOpts, bodyTag, bodyWriter) {
+    const w = new W().msg(1, actHead(headOpts.id, headOpts));
+    if (bodyTag >= 100) {
+        const bytes = bodyWriter ? bodyWriter.finish() : new Uint8Array(0);
+        w.tag(bodyTag, 2).varint(bytes.length);
+        for (const b of bytes) w.b.push(b);
+    }
+    return w;
+}
+
+function actGroup(headOpts, children = []) {
+    const w = new W().msg(1, actHead(headOpts.id, headOpts));
+    for (const c of children) w.msg(2, c);
+    return w;
+}
+
+function parseOperate(call) {
+    const activityId = PBQ.num(call.m, 1);
+    const cmd = PBQ.num(call.m, 2);
+    const payloadTag = Object.keys(call.m).map(Number).find(k => k >= 100) || 0;
+    const payload = payloadTag ? PBQ.sub(call.m, payloadTag) : null;
+    return { activityId, cmd, payloadTag, payload };
+}
+
+test('ActivityCycle: queries both scenes, claims all 13 safe free activity types, uses self-only share, skips ended/deduct/shop', async () => {
+    const futureSec = Math.floor(Date.now() / 1000) + 3600;
+    const pastSec = Math.floor(Date.now() / 1000) - 3600;
+
+    // Scene 1 groups:
+    // Group 1000 (empty children -> fetched via GetGroup): 103 daily_signin, 123 newbie_open, 119 wish_sign (draw+claim), 119 wish_sign (pending)
+    // Group 2000: 124 task (share + claimable task + tier), 126 global_count, 112 progress_reward (safe) + 112 (is_deduct=true -> skipped), 110 mega_event (redDot=true & redDot=false)
+    // Group 3000 (ended status=2): skipped completely
+    const group1000Children = [
+        actChild({ id: 1001, name: '每日签到' }, 103, new W().bool(1, false).msg(2, new W().int(1, 77))),
+        actChild({ id: 1002, name: '新手开服' }, 123, new W().msg(4, new W().int(1, 1).int(2, 2))),
+        actChild({ id: 1003, name: '许愿签抽领' }, 119, new W().int(1, 1)),
+        actChild({ id: 1004, name: '许愿签待领' }, 119, new W().int(1, 0).msg(3, new W().int(1, 9).int(2, 1)))
+    ];
+    const group2000 = actGroup({ id: 2000, name: '农场大促' }, [
+        actChild({ id: 2001, name: '活动任务' }, 124, new W()
+            .msg(1, new W().int(1, 501).int(4, 1).str(6, '分享给好友一次'))
+            .msg(1, new W().int(1, 502).int(4, 2).str(6, '收获作物'))
+            .msg(3, new W().int(1, 601).int(4, 2))),
+        actChild({ id: 2002, name: '全服计数' }, 126, new W().msg(2, new W().int(1, 88).int(4, 2))),
+        actChild({ id: 2003, name: '进度领奖' }, 112, new W().bool(4, false)
+            .msg(2, new W().int(1, 31).int(4, 2).bool(5, false))
+            .msg(2, new W().int(1, 32).int(4, 2).bool(5, true))),
+        actChild({ id: 2004, name: '扣费进度商店' }, 112, new W().bool(4, true)
+            .msg(2, new W().int(1, 33).int(4, 2).bool(5, false))),
+        actChild({ id: 2005, name: '大促红点' }, 110, new W()),
+        actChild({ id: 2006, name: '大促有红点', hasRedDot: true }, 110, new W()),
+        actChild({ id: 2007, name: '兑换商店' }, 107, new W().int(1, 1))
+    ]);
+    const group3000Ended = actGroup({ id: 3000, status: 2, name: '已结束组' }, [
+        actChild({ id: 3001, status: 1, name: '已结束组内签到' }, 103, new W().bool(1, false))
+    ]);
+
+    // Scene 2 groups (ranch):
+    // 122 growth_fund (locked: free tier claimed, paid-only tier skipped), 120 share_reward, 116 charity_flower,
+    // 130 maple_market, 125 invite_friend, 131 invite_gift, plus expired child skipped
+    const group4000 = actGroup({ id: 4000, name: '牧场活动组', endTime: futureSec }, [
+        actChild({ id: 4001, name: '成长基金' }, 122, new W().bool(1, false)
+            .msg(3, new W().int(1, 11).int(4, 2).msg(5, buildItem(1001, 50)).bool(6, false))
+            .msg(3, new W().int(1, 12).int(4, 2).msg(3, buildItem(1004, 10)).bool(7, false))),
+        actChild({ id: 4002, name: '分享有礼' }, 120, new W().msg(1, new W()
+            .tag(3, 2).varint(0)
+            .msg(5, new W().int(1, 1).int(4, 2)))),
+        actChild({ id: 4003, name: '公益献花' }, 116, new W().int(6, 1)
+            .msg(9, new W().int(1, 41).bool(3, true).bool(4, false))
+            .msg(9, new W().int(1, 42).bool(3, true).bool(4, true))),
+        actChild({ id: 4004, name: '枫叶集市' }, 130, new W()
+            .tag(1, 2).varint(0)
+            .msg(4, new W().bool(6, true))),
+        actChild({ id: 4005, name: '邀请好友' }, 125, new W().msg(1, new W().int(1, 71).int(4, 2))),
+        actChild({ id: 4006, name: '邀请好礼' }, 131, new W().msg(2, new W().int(1, 81).int(4, 2))),
+        actChild({ id: 4007, name: '已过期活动', endTime: pastSec }, 103, new W().bool(1, false))
+    ]);
+
+    const env = scenario({
+        List: ({ m }) => {
+            const scene = PBQ.num(m, 1);
+            if (scene === 1) {
+                return new W()
+                    .msg(1, actGroup({ id: 1000, groupId: 1000, name: '懒加载组' }))
+                    .msg(1, group2000)
+                    .msg(1, group3000Ended)
+                    .finish();
+            }
+            return new W().msg(1, group4000).finish();
+        },
+        GetGroup: ({ m }) => {
+            assert.strictEqual(PBQ.num(m, 1), 1000);
+            return new W().msg(1, actGroup({ id: 1000, groupId: 1000, name: '懒加载组' }, group1000Children)).finish();
+        },
+        ReportShare: () => EMPTY,
+        Operate: () => EMPTY,
+        Bag: () => bagReply([[1001, 100]])
+    }, { welfare: { ...WELFARE_OFF, autoActivity: true } });
+
+    defineAndRun({ system: env.sandbox.System }, 'chunks:///_virtual/GlobalData.ts', exp => {
+        exp('GlobalData', { selfModel: { gid: HOST_GID } });
+    });
+    exposeTables(env, { ShareDoc: { configs: [{ id: 145, abandon: 0 }] } });
+    bagSpy108(env);
+
+    const summary = await env.run();
+    await new Promise(setImmediate);
+
+    // Verified both scene 1 and scene 2 queried
+    const listCalls = findCalls(env.calls, 'List');
+    assert.deepStrictEqual(listCalls.map(c => PBQ.num(c.m, 1)), [1, 2]);
+    assert.ok(listCalls.every(c => c.service === 'gamepb.activitypb.ActivityService'));
+
+    // GetGroup called once for active empty group 1000 (not for ended group)
+    assert.strictEqual(findCalls(env.calls, 'GetGroup').length, 1);
+
+    // Self-only ReportShare triggered by 124 task
+    const shares = findCalls(env.calls, 'ReportShare');
+    assert.strictEqual(shares.length, 1);
+    assert.strictEqual(shares[0].service, 'gamepb.sharepb.ShareService');
+    assert.strictEqual(PBQ.num(shares[0].m, 1), 1);
+    assert.deepStrictEqual(PBQ.ints(shares[0].m, 2), [HOST_GID]);
+    assert.strictEqual(PBQ.num(shares[0].m, 3), 1);
+    assert.strictEqual(PBQ.num(shares[0].m, 4), 145);
+
+    // Inspect all Operate calls
+    const ops = findCalls(env.calls, 'Operate');
+    assert.ok(ops.every(c => c.service === 'gamepb.activitypb.ActivityService'));
+    const parsed = ops.map(parseOperate);
+
+    // Never call growth_fund buy/unlock cmds 75 or 100, and never touch ended/deduct/shop/no-red-dot activities
+    assert.ok(!parsed.some(o => o.cmd === 75 || o.cmd === 100), 'must never call growth_fund purchase cmds');
+    assert.ok(!parsed.some(o => [2004, 2005, 2007, 3001, 4007].includes(o.activityId)), 'must skip deduct/no-reddot/shop/ended/expired');
+
+    const expectedOps = [
+        [1001, 4, 103, 77],    // daily_signin
+        [1002, 77, 175, 0],    // newbie_open
+        [1003, 51, 151, 1],    // wish_sign draw
+        [1003, 52, 152, 1],    // wish_sign claim
+        [1004, 52, 152, 9],    // wish_sign pending claim
+        [2001, 82, 182, 502],  // task claim
+        [2001, 83, 183, 601],  // task tier claim
+        [2002, 85, 185, 88],   // global_count
+        [2003, 25, 125, 31],   // progress_reward (safe)
+        [2006, 21, 119, 0],    // mega_event (hasRedDot)
+        [4001, 76, 200, 11],   // growth_fund free tier only
+        [4002, 70, 153, 0],    // share_reward daily share
+        [4002, 74, 157, 0],    // share_reward daily claim
+        [4002, 71, 154, 0],    // share_reward milestone
+        [4003, 35, 134, 0],    // charity_flower share
+        [4003, 37, 136, 41],   // charity_flower personal reward
+        [4004, 91, 191, 0],    // maple_market daily 1
+        [4004, 98, 198, 0],    // maple_market daily 2
+        [4004, 99, 199, 0],    // maple_market red packet
+        [4005, 84, 184, 71],   // invite_friend
+        [4006, 110, 210, 0]    // invite_gift
+    ];
+    assert.deepStrictEqual(
+        parsed.map(o => [o.activityId, o.cmd, o.payloadTag, o.payload ? PBQ.num(o.payload, 1) : 0]),
+        expectedOps
+    );
+    assert.strictEqual(summary.activityClaimed, expectedOps.length);
+    assert.match(env.api.__internals.state.lastSummary, new RegExp('活动领奖' + expectedOps.length));
+    assert.strictEqual(findCalls(env.calls, 'Bag').length, 1, 'ActivityOperate should mark bagChanged for visual sync');
+    assert.strictEqual(env.api.__internals.state.tripped, false);
+});
+
+test('ActivityCycle: reports discovered active activities via bridge.reportActivities only when activityMonitor is true', async () => {
+    const reports = [];
+    const bridge = { reportActivities: json => reports.push(JSON.parse(json)) };
+    const handlers = {
+        List: ({ m }) => {
+            const scene = PBQ.num(m, 1);
+            if (scene === 1) {
+                return new W()
+                    .msg(1, actGroup({ id: 5000, name: '新活动组' }, [
+                        actChild({ id: 5001, name: '已知签到' }, 103, new W().bool(1, true)),
+                        actChild({ id: 5002, name: '未来新活动' }, 135, new W().int(1, 9))
+                    ]))
+                    .msg(2, new W().int(1, 5099).str(2, '摘要独有活动'))
+                    .finish();
+            }
+            return new W()
+                .msg(2, new W().int(1, 6001).str(2, '牧场摘要活动'))
+                .finish();
+        }
+    };
+
+    // 1) activityMonitor === false: MUST NOT report
+    const envOff = scenario(handlers, { welfare: { ...WELFARE_OFF, autoActivity: true }, activityMonitor: false }, { bridge });
+    await envOff.run();
+    assert.strictEqual(reports.length, 0);
+
+    // 2) activityMonitor === true: reports known, unknown bodyTag (135), and all_activities extras
+    const envOn = scenario(handlers, { welfare: { ...WELFARE_OFF, autoActivity: true }, activityMonitor: true }, { bridge });
+    await envOn.run();
+    assert.strictEqual(reports.length, 1);
+    const byId = Object.fromEntries(reports[0].map(e => [e.id, e]));
+    assert.strictEqual(byId['5001'].bodyTag, 103);
+    assert.strictEqual(byId['5001'].supported, true);
+    assert.strictEqual(byId['5001'].scene, 1);
+    assert.strictEqual(byId['5002'].bodyTag, 135);
+    assert.strictEqual(byId['5002'].supported, false);
+    assert.strictEqual(byId['5099'].bodyTag, 0);
+    assert.strictEqual(byId['5099'].supported, false);
+    assert.strictEqual(byId['6001'].scene, 2);
+    assert.strictEqual(byId['6001'].bodyTag, 0);
+    assert.strictEqual(byId['6001'].supported, false);
+});
+
+test('ActivityCycle: autoActivity=false with activityMonitor=true discovers and reports without calling Operate', async () => {
+    const reports = [];
+    const bridge = { reportActivities: json => reports.push(JSON.parse(json)) };
+    const env = scenario({
+        List: ({ m }) => PBQ.num(m, 1) === 1
+            ? new W().msg(1, actGroup({ id: 7000, name: '签到组' }, [
+                actChild({ id: 7001, name: '可领签到' }, 103, new W().bool(1, false).msg(2, new W().int(1, 1)))
+            ])).finish()
+            : EMPTY
+    }, { welfare: { ...WELFARE_OFF, autoActivity: false }, activityMonitor: true }, { bridge });
+
+    const summary = await env.run();
+    assert.strictEqual(summary.activityClaimed, 0);
+    assert.strictEqual(findCalls(env.calls, 'List').length, 2);
+    assert.strictEqual(findCalls(env.calls, 'Operate').length, 0, 'must not call Operate when autoActivity is false');
+    assert.strictEqual(reports.length, 1);
+    assert.ok(reports[0].some(e => e.id === '7001' && e.bodyTag === 103 && e.supported === true));
+});
+
+test('ActivityCycle: failed ActivityService.Operate does not trip breaker and continues remaining activities', async () => {
+    const env = scenario({
+        List: ({ m }) => PBQ.num(m, 1) === 1
+            ? new W().msg(1, actGroup({ id: 8000, name: '容错组' }, [
+                actChild({ id: 8001, name: '失败签到' }, 103, new W().bool(1, false).msg(2, new W().int(1, 1))),
+                actChild({ id: 8002, name: '成功新手' }, 123, new W().msg(4, new W().int(1, 1).int(2, 2)))
+            ])).finish()
+            : EMPTY,
+        Operate: ({ m }) => PBQ.num(m, 1) === 8001
+            ? { code: 500, body: EMPTY, message: 'already claimed' }
+            : EMPTY
+    }, { errorThreshold: 1, welfare: { ...WELFARE_OFF, autoActivity: true } });
+
+    const summary = await env.run();
+    assert.strictEqual(findCalls(env.calls, 'Operate').length, 2);
+    assert.strictEqual(summary.activityClaimed, 1);
+    assert.strictEqual(env.api.__internals.state.tripped, false);
+    assert.strictEqual(env.api.__internals.state.consecutiveErrors, 0);
+    assert.ok(env.api.getDiagnostics().logs.some(l =>
+        l.level === 'warn' && l.msg.includes('activityId=8001') && l.msg.includes('cmd=4') && l.msg.includes('bodyTag=103')));
+});
+
+test('DailyTask: incomplete share task triggers self-only ReportShare once without messaging friends', async () => {
+    const env = scenario({
+        TaskInfo: () => {
+            const ti = new W()
+                .msg(1, new W().int(1, 901).int(2, 0).bool(3, false).bool(4, true).int(6, 1).str(9, '每日分享农场给好友').int(10, 2))
+                .msg(1, new W().int(1, 902).int(2, 0).bool(3, false).bool(4, true).int(6, 1).str(9, '转发晒图一次').int(10, 2))
+                .msg(1, new W().int(1, 903).int(2, 1).bool(3, false).bool(4, true).int(6, 1).str(9, '浇水1次').int(10, 2));
+            return new W().msg(1, ti.finish()).finish();
+        },
+        ReportShare: () => EMPTY,
+        BatchClaimTaskReward: () => EMPTY
+    }, { farm: { ...FARM_OFF, dailyTask: true } });
+
+    defineAndRun({ system: env.sandbox.System }, 'chunks:///_virtual/GlobalData.ts', exp => {
+        exp('GlobalData', { selfModel: { gid: HOST_GID } });
+    });
+    exposeTables(env, { ShareDoc: { configs: [{ id: 155, abandon: 0 }] } });
+
+    const summary = await env.run();
+    assert.strictEqual(summary.farmTasks, 1);
+    const shares = findCalls(env.calls, 'ReportShare');
+    assert.strictEqual(shares.length, 1, 'should report self share at most once per shareId per cycle');
+    assert.strictEqual(shares[0].service, 'gamepb.sharepb.ShareService');
+    assert.strictEqual(PBQ.num(shares[0].m, 1), 1);
+    assert.deepStrictEqual(PBQ.ints(shares[0].m, 2), [HOST_GID]);
+    assert.strictEqual(PBQ.num(shares[0].m, 3), 1);
+    assert.strictEqual(PBQ.num(shares[0].m, 4), 155);
+    assert.ok(!env.calls.some(c => /Chat|SendMsg|Friend/.test(c.method)), 'must never send messages to friends');
+});
+
+// ---------------------------------------------------------------------------
+// Dec-25 Pasture fixes & activity guard tests
+// ---------------------------------------------------------------------------
+test('Pasture Dec-25: lazy-loads mcRes bundle and config tables when MCAnimalConfig is initially empty', async () => {
+    const steps = [];
+    const tables = { MCAnimalConfig: { configs: [] }, MCAnimalMutation: { configs: [] }, MCAnimalShine: { configs: [] } };
+    let registered = false;
+    const env = scenario({
+        GetRanchDetail: () => new W().msg(1, ranchDetail(9101, 2, 1, [])).finish(),
+        Bag: () => bagReply([[8801, 1], [8802, 1]]), GetBag: () => EMPTY,
+        PlaceAnimal: () => new W().msg(1, ranchDetail(9101, 2, 1, [{ id: 70 }, { id: 70 }])).finish()
+    }, { ranch: { ...RANCH_OFF, enabled: true, place: true } });
+
+    defineAndRun({ system: env.sandbox.System }, 'chunks:///_virtual/PastureWorld.ts', exp => {
+        exp('PastureWorld', {
+            registerConfigs() {
+                registered = true;
+                steps.push('registerConfigs');
+            }
+        });
+    });
+    env.api.__internals.state.oops.res = {
+        async loadBundle(name) {
+            steps.push(['loadBundle', name]);
+            return { name };
+        }
+    };
+    env.api.__internals.state.oops.configFactory = {
+        getConfig: name => tables[name],
+        async preloadRawConfigs(opts) {
+            steps.push(['preloadRawConfigs', Array.from(opts.names)]);
+        },
+        parseConfigSync(name) {
+            steps.push(['parseConfigSync', name]);
+            if (registered && name === 'MCAnimalConfig') {
+                tables.MCAnimalConfig.configs = [{ id: 70, husbandry_type: 'coop', cub_item_id: 8801 }];
+            }
+            if (registered && name === 'MCAnimalShine') {
+                tables.MCAnimalShine.configs = [{ animal_id: 70, cub_item_id: 8802 }];
+            }
+        }
+    };
+
+    const summary = await env.run();
+    assert.strictEqual(summary.ranchPlaced, 2);
+    assert.deepStrictEqual(steps, [
+        ['loadBundle', 'mcRes'],
+        'registerConfigs',
+        ['preloadRawConfigs', ['MCAnimalConfig', 'MCAnimalMutation', 'MCAnimalShine']],
+        ['parseConfigSync', 'MCAnimalConfig'],
+        ['parseConfigSync', 'MCAnimalMutation'],
+        ['parseConfigSync', 'MCAnimalShine']
+    ]);
+    const [place] = findCalls(env.calls, 'PlaceAnimal');
+    assert.deepStrictEqual(placedItems(place), [[9101, 70, 0], [9101, 70, 8802]]);
+    assert.ok(env.api.getDiagnostics().logs.some(l => l.msg.includes('已懒加载牧场配置表')));
+
+    // Second run: configs already present -> no-op (no reload)
+    steps.length = 0;
+    await env.run();
+    assert.deepStrictEqual(steps, []);
+});
+
+test('Pasture Dec-25: lazy-load rejection never throws or trips circuit breaker', async () => {
+    const env = scenario({
+        GetRanchDetail: () => new W().msg(1, ranchDetail(9102, 1, 1, [])).finish(),
+        Bag: () => EMPTY, GetBag: () => EMPTY, ShopProfiles: () => EMPTY
+    }, { ranch: { ...RANCH_OFF, enabled: true, place: true } });
+    env.api.__internals.state.oops.res = {
+        loadBundle: () => Promise.reject(new Error('bundle missing'))
+    };
+    env.api.__internals.state.oops.configFactory = { getConfig: () => null };
+    const summary = await env.run();
+    assert.strictEqual(summary.ranchPlaced, 0);
+    assert.strictEqual(summary.errors, 0);
+    assert.strictEqual(env.api.__internals.state.tripped, false);
+});
+
+test('Pasture Dec-25: resolveCubItem supports new {cubItemId, mutationType} shape, shine_item_id, and legacy isGiant fallback', async () => {
+    // 1) New Dec-25 resolveCubItem shape (normal, giant, shine) -> encodes tag 4 (cub_item_id), tag 3 omitted
+    const envNew = scenario({
+        GetRanchDetail: () => new W().msg(1, ranchDetail(9201, 3, 1, [])).finish(),
+        Bag: () => bagReply([[8101, 1], [8102, 1], [8103, 1]]), GetBag: () => EMPTY,
+        PlaceAnimal: () => new W().msg(1, ranchDetail(9201, 3, 1, [{ id: 70 }, { id: 70 }, { id: 70 }])).finish()
+    }, { ranch: { ...RANCH_OFF, enabled: true, place: true } });
+    const animal = { id: 70, husbandry_type: 'coop' };
+    defineAndRun({ system: envNew.sandbox.System }, 'chunks:///_virtual/MCAnimalConfigHelper.ts', exp => {
+        exp('MCAnimalConfigHelper', {
+            getAllAnimals: () => [animal],
+            resolveCubItem: id => {
+                if (id === 8101) return { animal, animalId: 70, mutationType: 0, cubItemId: 0 };
+                if (id === 8102) return { animal, animalId: 70, mutationType: 1, cubItemId: 8102 };
+                if (id === 8103) return { animal, animalId: 70, mutationType: 2, cubItemId: 8103 };
+                return null;
+            }
+        });
+    });
+    assert.strictEqual((await envNew.run()).ranchPlaced, 3);
+    assert.deepStrictEqual(placedItems(findCalls(envNew.calls, 'PlaceAnimal')[0]), [
+        [9201, 70, 0], [9201, 70, 8102], [9201, 70, 8103]
+    ]);
+
+    // 2) Legacy isGiant fallback + MCAnimalConfig.shine_item_id without helper
+    const envLegacy = scenario({
+        GetRanchDetail: () => new W().msg(1, ranchDetail(9202, 2, 1, [])).finish(),
+        Bag: () => bagReply([[8201, 1], [8202, 1]]), GetBag: () => EMPTY,
+        PlaceAnimal: () => new W().msg(1, ranchDetail(9202, 2, 1, [{ id: 70 }, { id: 70 }])).finish()
+    }, { ranch: { ...RANCH_OFF, enabled: true, place: true } });
+    exposeTables(envLegacy, {
+        MCAnimalConfig: { configs: [{ id: 70, husbandry_type: 'coop', cub_item_id: 8200, shine_item_id: 8202 }] }
+    });
+    defineAndRun({ system: envLegacy.sandbox.System }, 'chunks:///_virtual/MCAnimalConfigHelper.ts', exp => {
+        exp('MCAnimalConfigHelper', {
+            getAllAnimals: () => [{ id: 70, husbandry_type: 'coop', cub_item_id: 8200, shine_item_id: 8202 }],
+            resolveCubItem: id => id === 8201 ? { animal, animalId: 70, isGiant: true, giantCubItemId: 8201 } : null
+        });
+    });
+    assert.strictEqual((await envLegacy.run()).ranchPlaced, 2);
+    assert.deepStrictEqual(placedItems(findCalls(envLegacy.calls, 'PlaceAnimal')[0]), [
+        [9202, 70, 8201], [9202, 70, 8202]
+    ]);
+});
+
+test('Pasture Dec-25: auto TriggerProduce runs for canDeliver animals and updates ranches + summary', async () => {
+    const dueDeliver = TEST_NOW + 600000;
+    const env = scenario({
+        GetRanchDetail: () => new W()
+            .msg(1, ranchDetail(9301, 4, 1, [
+                { id: 70, canDeliver: true },
+                { id: 71, canDeliver: false }
+            ]))
+            .msg(1, ranchDetail(9302, 4, 2, [
+                { id: 72, canDeliver: true }
+            ])).finish(),
+        TriggerProduce: () => new W()
+            .msg(1, ranchDetail(9301, 4, 1, [
+                { id: 70, canDeliver: false, deliveringUntilMs: dueDeliver },
+                { id: 71, canDeliver: false }
+            ]))
+            .msg(1, ranchDetail(9302, 4, 2, [
+                { id: 72, canDeliver: false, deliveringUntilMs: dueDeliver + 1000 }
+            ])).finish()
+    }, { ranch: { ...RANCH_OFF, enabled: true, harvest: true } }, fakeClock().sandbox);
+    env.api.__internals.state.hostGid = HOST_GID;
+
+    const summary = await env.run();
+    assert.strictEqual(summary.ranchProduced, 2);
+    assert.match(env.api.__internals.state.lastSummary, /赶生产2/);
+    const [tp] = findCalls(env.calls, 'TriggerProduce');
+    assert.ok(tp, 'should call AnimalService.TriggerProduce');
+    assert.strictEqual(tp.service, 'gamepb.animalpb.AnimalService');
+    assert.strictEqual(PBQ.num(tp.m, 1), HOST_GID);
+    assert.deepStrictEqual(
+        PBQ.subs(tp.m, 2).map(t => [PBQ.num(t, 1), PBQ.num(t, 2)]),
+        [[9301, 1000], [9302, 1000]]
+    );
+    assert.strictEqual(env.api.getDiagnostics().ranchNextAt, dueDeliver);
+    assert.strictEqual(env.api.getDiagnostics().nextHarvestReason, '牧场交付完成');
+});
+
+test('Pasture Dec-25: HomesteadService.AllCells discovers multiple ranches and feed machines directly without GetBuildingList', async () => {
+    function facilityRanch(instId, ranchId) {
+        return new W().int(1, instId).int(2, 10).int(3, 1).msg(20, new W().int(1, ranchId));
+    }
+    function facilityFeedMachine(instId, { feedCount = 0, isOwner = true, status = 1 } = {}) {
+        return new W().int(1, instId).int(2, 20).int(3, 2)
+            .msg(21, new W().int(1, feedCount).int(2, 5).int(4, 0).bool(7, isOwner).int(8, status));
+    }
+    const env = scenario({
+        AllCells: () => new W()
+            .msg(4, facilityRanch(5001, 9401))
+            .msg(4, facilityRanch(5002, 9402))
+            .msg(4, facilityFeedMachine(8401, { feedCount: 0, isOwner: true, status: 1 }))
+            .msg(4, facilityFeedMachine(8402, { feedCount: 50, isOwner: true, status: 0 }))
+            .msg(4, facilityFeedMachine(8403, { feedCount: 0, isOwner: false, status: 1 }))
+            .msg(4, facilityFeedMachine(8404, { feedCount: 3, isOwner: true, status: 2 }))
+            .finish(),
+        GetRanchDetail: () => new W()
+            .msg(1, ranchDetail(9401, 2, 1, []))
+            .msg(1, ranchDetail(9402, 2, 2, [])).finish(),
+        AddFeed: () => new W().msg(1, new W().int(1, 10).int(8, 0)).finish()
+    }, { ranch: { ...RANCH_OFF, enabled: true, feed: true } });
+    env.api.__internals.state.hostGid = HOST_GID;
+
+    const summary = await env.run();
+    const [allCells] = findCalls(env.calls, 'AllCells');
+    assert.strictEqual(allCells.service, 'gamepb.homesteadpb.HomesteadService');
+    const [detail] = findCalls(env.calls, 'GetRanchDetail');
+    assert.deepStrictEqual(PBQ.ints(detail.m, 2), [9401, 9402]);
+    assert.strictEqual(findCalls(env.calls, 'GetBuildingList').length, 0, 'AllCells feed machines skip GetBuildingList');
+    assert.strictEqual(findCalls(env.calls, 'GetFacilityDetail').length, 0, 'AllCells feed machines skip GetFacilityDetail');
+    const adds = findCalls(env.calls, 'AddFeed');
+    assert.deepStrictEqual(adds.map(c => PBQ.num(c.m, 1)), [8401, 8404]);
+    assert.strictEqual(summary.ranchGrass, 20);
+    assert.strictEqual(env.api.__internals.state.tripped, false);
+});
+
+test('Pasture Dec-25: AllCells empty/rejected falls back gracefully to GetRanchDetail + GetBuildingList + GetFacilityDetail', async () => {
+    const env = scenario({
+        AllCells: () => ({ code: 500, body: EMPTY, message: 'unavailable' }),
+        GetRanchDetail: () => new W().msg(1, ranchDetail(9501, 2, 1, [])).finish(),
+        GetBuildingList: () => new W().msg(1, new W().int(1, 8501).int(2, 3).int(3, 1)).finish(),
+        GetFacilityDetail: () => new W().msg(1, new W().int(1, 8501)
+            .msg(21, new W().int(1, 0).bool(7, true).int(8, 1))).finish(),
+        AddFeed: () => EMPTY
+    }, { ranch: { ...RANCH_OFF, enabled: true, feed: true } });
+
+    const summary = await env.run();
+    assert.strictEqual(summary.ranchGrass, 10);
+    assert.strictEqual(findCalls(env.calls, 'GetBuildingList').length, 1);
+    assert.strictEqual(findCalls(env.calls, 'GetFacilityDetail').length, 1);
+    assert.strictEqual(env.api.__internals.state.tripped, false);
+});
+
+test('ActivityCycle: guards zero rewardId in daily_signin and zero pendingId in wish_sign', async () => {
+    const env = scenario({
+        List: ({ m }) => PBQ.num(m, 1) === 1
+            ? new W().msg(1, actGroup({ id: 8100, name: '零ID保护组' }, [
+                actChild({ id: 8101, name: '空奖励签到' }, 103, new W().bool(1, false)),
+                actChild({ id: 8102, name: '零ID待领许愿签' }, 119, new W().int(1, 0).msg(3, new W().int(1, 0).int(2, 1)))
+            ])).finish()
+            : EMPTY,
+        Operate: () => EMPTY
+    }, { welfare: { ...WELFARE_OFF, autoActivity: true } });
+
+    const summary = await env.run();
+    assert.strictEqual(summary.activityClaimed, 0);
+    assert.strictEqual(findCalls(env.calls, 'Operate').length, 0);
+});
+
 (async () => {
     let pass = 0, fail = 0;
     for (const t of results) {

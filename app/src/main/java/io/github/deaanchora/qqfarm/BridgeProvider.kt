@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 
 internal fun allowedBridgeCaller(method: String, caller: String?): Boolean = when (method) {
     "external_harvest" -> caller == FreeformRules.PN
-    "enter", "done", "sync_harvest" -> caller == C.QQ_PKG
+    "enter", "done", "sync_harvest", "activity_report" -> caller == C.QQ_PKG
     else -> false
 }
 
@@ -39,6 +39,15 @@ class BridgeProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         if (!allowedBridgeCaller(method, callingPackage) || extras == null) return null
         val appCtx = context?.applicationContext ?: return null
+        if (method == "activity_report") {
+            return try {
+                ActivityMonitor.handleReport(appCtx, extras.getString("activities_json").orEmpty())
+                Bundle.EMPTY
+            } catch (e: RuntimeException) {
+                Log.w(C.TAG, "Activity report rejected", e)
+                null
+            }
+        }
         val onMain = Looper.myLooper() == main.looper
         val latch = CountDownLatch(1)
         var result: Bundle? = null

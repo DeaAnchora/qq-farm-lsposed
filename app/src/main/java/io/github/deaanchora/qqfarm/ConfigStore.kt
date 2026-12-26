@@ -74,6 +74,14 @@ object ConfigStore {
 
     fun loadInApp(context: Context): FarmConfig = FarmConfig.fromPrefs(openPrefs(context))
 
+    // These app-only choices must not invalidate newer overlay switches.
+    fun saveHiddenSettings(context: Context, unlocked: Boolean? = null, monitor: Boolean? = null) {
+        val edit = openPrefs(context).edit()
+        if (unlocked != null) edit.putBoolean(K.HIDDEN_MENU, unlocked)
+        if (monitor != null) edit.putBoolean(K.ACTIVITY_MONITOR, monitor)
+        edit.apply()
+    }
+
     fun saveExcludeFromRecents(context: Context, exclude: Boolean) {
         openPrefs(context).edit().putBoolean(FarmConfig.K.EXCLUDE_FROM_RECENTS, exclude).apply()
     }
@@ -169,6 +177,8 @@ internal object OverlaySettings {
         K.MALL_DAILY_FREE to cfg.mallDailyFree,
         K.DAILY_SHARE to cfg.dailyShare,
         K.MYSTERY_SHOP to cfg.mysteryShop,
+        K.RARE_SHOP to cfg.rareShop,
+        K.AUTO_ACTIVITY to cfg.autoActivity,
         K.CLAIM_MAIL to cfg.claimMail,
         K.FRIEND_STEAL to cfg.friendSteal
     )
@@ -198,6 +208,8 @@ internal object OverlaySettings {
             mallDailyFree = flag(K.MALL_DAILY_FREE, base.mallDailyFree),
             dailyShare = flag(K.DAILY_SHARE, base.dailyShare),
             mysteryShop = flag(K.MYSTERY_SHOP, base.mysteryShop),
+            rareShop = flag(K.RARE_SHOP, base.rareShop),
+            autoActivity = flag(K.AUTO_ACTIVITY, base.autoActivity),
             claimMail = flag(K.CLAIM_MAIL, base.claimMail),
             friendSteal = flag(K.FRIEND_STEAL, base.friendSteal)
         )

@@ -4,6 +4,9 @@ import android.content.Context
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import org.json.JSONObject
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * 通过 MAIN ScriptRuntime.evaluateJs(String) 调用 globalThis.__qqFarmAuto，
@@ -339,6 +342,51 @@ object ScriptBridge {
         }
     }
 
+    private val activityReports by lazy {
+        ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(4),
+            ThreadPoolExecutor.DiscardOldestPolicy()).apply { allowCoreThreadTimeOut(true) }
+    }
+
+    @android.webkit.JavascriptInterface
+    fun reportActivities(json: String) {
+        val context = appContext ?: return
+        if (!ActivityMonitor.isValidReportPayload(json)) return
+        val app = context.applicationContext ?: context
+        activityReports.execute {
+            val deliveredByProvider = try {
+                val extras = android.os.Bundle().apply {
+                    putString(ActivityMonitor.EXTRA_ACTIVITIES_JSON, json)
+                }
+                app.contentResolver.call(BridgeProvider.URI, "activity_report", null, extras) != null
+            } catch (_: RuntimeException) {
+                false
+            }
+            if (deliveredByProvider) return@execute
+            if (HarvestNotifyBridge.sendActivityReportLoopback(json)) return@execute
+            try {
+                val intent = android.content.Intent(ActivityMonitor.ACTION_REPORT_ACTIVITIES)
+                    .setComponent(
+                        android.content.ComponentName(C.MODULE_PKG, "${C.MODULE_PKG}.HarvestAlarmReceiver")
+                    )
+                    .addFlags(
+                        android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES or
+                            android.content.Intent.FLAG_RECEIVER_FOREGROUND
+                    )
+                    .putExtra(ActivityMonitor.EXTRA_ACTIVITIES_JSON, json)
+                if (android.os.Build.VERSION.SDK_INT >= 34) {
+                    val options = android.app.BroadcastOptions.makeBasic()
+                        .setShareIdentityEnabled(true)
+                        .toBundle()
+                    app.sendBroadcast(intent, null, options)
+                } else {
+                    app.sendBroadcast(intent)
+                }
+            } catch (_: RuntimeException) {
+                LogBus.add("warn", "Activity report unavailable")
+            }
+        }
+    }
+
     private fun handlePayload(o: JSONObject, channel: String) {
         val type = o.optString("type")
         if (type.isEmpty()) return
@@ -351,6 +399,7 @@ object ScriptBridge {
             }
         }
         when (type) {
+            "activity_report" -> reportActivities(o.optString("activities_json"))
             "log" -> {
                 val lvl = o.optString("level", "info")
                 val msg = o.optString("msg", "")
