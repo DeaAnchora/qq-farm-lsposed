@@ -7,12 +7,18 @@ import java.text.DateFormat
 import java.util.Date
 
 internal data class ActivityEntry(
-    val id: String, val scene: Int, val name: String, val bodyTag: Int, val supported: Boolean
+    val id: String,
+    val scene: Int,
+    val name: String,
+    val bodyTag: Int,
+    val supported: Boolean,
+    val noAuto: Boolean = false
 ) {
     fun summary(): String {
         val sceneName = if (scene == 1) "农场" else "牧场"
         val status = when {
             supported -> "已自动适配"
+            noAuto -> "无需自动"
             bodyTag > 0 -> "待适配 body=$bodyTag"
             else -> "待适配"
         }
@@ -42,7 +48,7 @@ internal object ActivityMonitor {
 
     private fun array(raw: String?) = runCatching { JSONArray(raw ?: "[]") }.getOrNull()
 
-    private fun entries(data: JSONArray): List<ActivityEntry> = buildList {
+    internal fun entries(data: JSONArray): List<ActivityEntry> = buildList {
         for (i in 0 until minOf(100, data.length())) {
             val item = data.optJSONObject(i) ?: continue
             val id = item.optString("id").toLongOrNull()?.takeIf { it > 0 } ?: continue
@@ -50,9 +56,34 @@ internal object ActivityMonitor {
             if (scene !in 1..2) continue
             val name = (item.opt("name") as? String)?.take(80)?.replace(Regex("[\\p{Cntrl}]+"), " ")?.trim()
             if (name.isNullOrEmpty()) continue
-            add(ActivityEntry(id.toString(), scene, name, item.optInt("bodyTag"), item.optBoolean("supported")))
+            add(
+                ActivityEntry(
+                    id = id.toString(),
+                    scene = scene,
+                    name = name,
+                    bodyTag = item.optInt("bodyTag"),
+                    supported = item.optBoolean("supported"),
+                    noAuto = item.optBoolean("noAuto", false)
+                )
+            )
         }
     }.distinctBy { it.id }
+
+    internal fun serializeEntries(items: List<ActivityEntry>): JSONArray {
+        val recent = JSONArray()
+        for (entry in items) {
+            recent.put(
+                JSONObject()
+                    .put("id", entry.id)
+                    .put("scene", entry.scene)
+                    .put("name", entry.name)
+                    .put("bodyTag", entry.bodyTag)
+                    .put("supported", entry.supported)
+                    .put("noAuto", entry.noAuto)
+            )
+        }
+        return recent
+    }
 
     @Synchronized fun handleReport(context: Context, rawJson: String) {
         if (!ConfigStore.loadInApp(context).activityMonitorEnabled || rawJson.length > MAX_CHARS) return
@@ -63,9 +94,7 @@ internal object ActivityMonitor {
         val stored = array(prefs.getString(KNOWN, null)) ?: JSONArray()
         val known = (0 until stored.length()).mapTo(linkedSetOf()) { stored.optString(it) }
         val fresh = diffNewActivities(known, incoming)
-        val recent = JSONArray()
-        for (entry in incoming) recent.put(JSONObject().put("id", entry.id).put("scene", entry.scene)
-            .put("name", entry.name).put("bodyTag", entry.bodyTag).put("supported", entry.supported))
+        val recent = serializeEntries(incoming)
         prefs.edit().putString(KNOWN, JSONArray(updatedIds(known, incoming)).toString())
             .putString(RECENT, recent.toString()).putLong(CHECKED, System.currentTimeMillis()).apply()
         if (fresh.isEmpty()) return

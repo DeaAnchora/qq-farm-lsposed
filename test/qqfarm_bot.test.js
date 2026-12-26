@@ -2510,10 +2510,11 @@ test('Activity monitor: prefer active children to summaries across scenes and pr
             { head: { id: 6, status: 1, startTime: Date.now() + 60000 } }
         ] }] }
     ], { reportActivities: json => { report = JSON.parse(json); } });
-    assert.deepStrictEqual(report.map(x => x.id), [id, '4', '2']);
+    assert.deepStrictEqual(report.map(x => x.id), [id, '2']);
     assert.strictEqual(report[0].scene, 2);
     assert.strictEqual(report[0].bodyTag, 135);
     assert.strictEqual(report[0].supported, false);
+    assert.strictEqual(report[0].noAuto, false);
 });
 
 // ---------------------------------------------------------------------------
@@ -2590,7 +2591,8 @@ test('ActivityCycle: queries both scenes, claims all 13 safe free activity types
             .msg(3, new W().int(1, 12).int(4, 2).msg(3, buildItem(1004, 10)).bool(7, false))),
         actChild({ id: 4002, name: '分享有礼' }, 120, new W().msg(1, new W()
             .tag(3, 2).varint(0)
-            .msg(5, new W().int(1, 1).int(4, 2)))),
+            .msg(5, new W().int(1, 1).int(4, 2))
+            .int(7, 10))),
         actChild({ id: 4003, name: '公益献花' }, 116, new W().int(6, 1)
             .msg(9, new W().int(1, 41).bool(3, true).bool(4, false))
             .msg(9, new W().int(1, 42).bool(3, true).bool(4, true))),
@@ -3033,6 +3035,228 @@ test('ActivityCycle: guards zero rewardId in daily_signin and zero pendingId in 
     const summary = await env.run();
     assert.strictEqual(summary.activityClaimed, 0);
     assert.strictEqual(findCalls(env.calls, 'Operate').length, 0);
+});
+
+test('ActivityCycle: bodyTag=102 shop claims strictly 100% free eligible goods capped at 5 per shop', async () => {
+    function shopGoodsEntry(id, opts = {}) {
+        const w = new W().int(1, id);
+        const items = opts.items !== undefined ? opts.items : [[1001, 10]];
+        for (const [iid, cnt] of items) { w.msg(2, new W().int(1, iid).int(2, cnt)); }
+        for (const [cid, cnt] of (opts.costs || [])) { w.msg(3, new W().int(1, cid).int(2, cnt)); }
+        if (opts.limit) { w.int(4, opts.limit); }
+        if (opts.purchased) { w.int(5, opts.purchased); }
+        if (opts.diamond) { w.int(9, opts.diamond); }
+        for (const sat of (opts.condHints || [])) { w.msg(13, new W().str(1, 'cond').bool(3, sat)); }
+        if (opts.hide) { w.bool(17, true); }
+        if (opts.blocked) { w.bool(18, true); }
+        return w;
+    }
+
+    const shopBody = new W()
+        .msg(1, shopGoodsEntry(0))                                          // skip: id <= 0
+        .msg(1, shopGoodsEntry(101))                                        // CLAIM #1: empty cost
+        .msg(1, shopGoodsEntry(102, { costs: [[1001, 0]] }))                // CLAIM #2: zero cost count
+        .msg(1, shopGoodsEntry(103, { costs: [[1001, 50]] }))               // skip: paid item cost
+        .msg(1, shopGoodsEntry(104, { diamond: 10 }))                       // skip: diamond cost > 0
+        .msg(1, shopGoodsEntry(105, { hide: true }))                        // skip: is_hide
+        .msg(1, shopGoodsEntry(106, { blocked: true }))                     // skip: blocked_by_ownership
+        .msg(1, shopGoodsEntry(107, { condHints: [true, false] }))          // skip: unsatisfied cond_hint
+        .msg(1, shopGoodsEntry(108, { limit: 1, purchased: 1 }))            // skip: sold out
+        .msg(1, shopGoodsEntry(109, { items: [] }))                         // skip: empty rewards
+        .msg(1, shopGoodsEntry(110, { condHints: [true], limit: 2, purchased: 1 })) // CLAIM #3
+        .msg(1, shopGoodsEntry(111))                                        // CLAIM #4
+        .msg(1, shopGoodsEntry(112))                                        // CLAIM #5
+        .msg(1, shopGoodsEntry(113));                                       // skip: cap 5 per shop
+
+    const env = scenario({
+        List: ({ m }) => PBQ.num(m, 1) === 1
+            ? new W().msg(1, actGroup({ id: 8200, type: 1, name: '商店组' }, [
+                actChild({ id: 8201, type: 3, name: '活动商店' }, 102, shopBody)
+            ])).finish()
+            : EMPTY,
+        Operate: () => EMPTY
+    }, { welfare: { ...WELFARE_OFF, autoActivity: true } });
+
+    const summary = await env.run();
+    const ops = findCalls(env.calls, 'Operate').map(parseOperate);
+    assert.deepStrictEqual(
+        ops.map(o => [o.activityId, o.cmd, o.payloadTag, PBQ.num(o.payload, 1), PBQ.num(o.payload, 2)]),
+        [
+            [8201, 1, 101, 101, 1],
+            [8201, 1, 101, 102, 1],
+            [8201, 1, 101, 110, 1],
+            [8201, 1, 101, 111, 1],
+            [8201, 1, 101, 112, 1]
+        ]
+    );
+    assert.strictEqual(summary.activityClaimed, 5);
+});
+
+test('ActivityCycle: bodyTag=105 lottery uses free_count only (paid_count=0) and caps at 5', async () => {
+    const env = scenario({
+        List: ({ m }) => PBQ.num(m, 1) === 1
+            ? new W().msg(1, actGroup({ id: 8300, type: 1, name: '抽奖组' }, [
+                actChild({ id: 8301, type: 8, name: '有免费抽奖' }, 105, new W().int(1, 8).int(3, 10).int(7, 100)),
+                actChild({ id: 8302, type: 8, name: '仅付费抽奖' }, 105, new W().int(1, 0).int(3, 10).int(7, 100))
+            ])).finish()
+            : EMPTY,
+        Operate: () => EMPTY
+    }, { welfare: { ...WELFARE_OFF, autoActivity: true } });
+
+    const summary = await env.run();
+    const ops = findCalls(env.calls, 'Operate').map(parseOperate);
+    assert.strictEqual(ops.length, 1);
+    assert.strictEqual(ops[0].activityId, 8301);
+    assert.strictEqual(ops[0].cmd, 9);
+    assert.strictEqual(ops[0].payloadTag, 107);
+    assert.strictEqual(PBQ.num(ops[0].payload, 1), 5);
+    assert.strictEqual(PBQ.num(ops[0].payload, 2), 0);
+    assert.strictEqual(summary.activityClaimed, 1);
+});
+
+test('ActivityCycle: bodyTag=109 friend_recall claims recall reward (field 5) and return gift (field 15), ignoring field 12 buff expire time', async () => {
+    const env = scenario({
+        List: ({ m }) => PBQ.num(m, 1) === 1
+            ? new W().msg(1, actGroup({ id: 8400, type: 1, name: '召回组' }, [
+                actChild({ id: 8401, type: 11, name: '召回可领' }, 109, new W().int(5, 2).int(15, 1)),
+                actChild({ id: 8402, type: 11, name: '仅有buff过期时间' }, 109, new W().int(5, 0).int(12, 1799999999).int(15, 0))
+            ])).finish()
+            : EMPTY,
+        Operate: () => EMPTY
+    }, { welfare: { ...WELFARE_OFF, autoActivity: true } });
+
+    const summary = await env.run();
+    const ops = findCalls(env.calls, 'Operate').map(parseOperate);
+    assert.deepStrictEqual(
+        ops.map(o => [o.activityId, o.cmd, o.payloadTag]),
+        [
+            [8401, 19, 117],
+            [8401, 20, 118]
+        ]
+    );
+    assert.strictEqual(summary.activityClaimed, 2);
+});
+
+test('ActivityCycle: bodyTag=120 share_reward skips cmd=70 when first_share_reward=0 and no first_share red dot, runs cmd=70 otherwise', async () => {
+    const env = scenario({
+        List: ({ m }) => PBQ.num(m, 1) === 1
+            ? new W().msg(1, actGroup({ id: 8500, type: 1, name: '分享组' }, [
+                // WishShareManager style: first_share_reward=0, red_dots.first_share=false -> skip cmd=70, keep cmd=74 & 71
+                actChild({ id: 8501, type: 24, name: '雪乡围炉·有福同享' }, 120, new W().msg(1, new W()
+                    .tag(3, 2).varint(0)
+                    .msg(5, new W().int(1, 1).int(4, 2))
+                    .int(7, 0)
+                    .msg(8, new W().bool(1, true).bool(4, false)))),
+                // HappyShare style: first_share_reward > 0 -> run cmd=70 + cmd=74
+                actChild({ id: 8502, type: 24, name: '快乐分享' }, 120, new W().msg(1, new W()
+                    .tag(3, 2).varint(0)
+                    .int(7, 20))),
+                // Red-dot first_share=true even if first_share_reward=0 -> run cmd=70
+                actChild({ id: 8503, type: 24, name: '红点首次分享' }, 120, new W().msg(1, new W()
+                    .msg(3, new W().bool(2, false).bool(3, true))
+                    .int(7, 0)
+                    .msg(8, new W().bool(4, true))))
+            ])).finish()
+            : EMPTY,
+        Operate: () => EMPTY
+    }, { welfare: { ...WELFARE_OFF, autoActivity: true } });
+
+    const summary = await env.run();
+    const ops = findCalls(env.calls, 'Operate').map(parseOperate);
+    assert.deepStrictEqual(
+        ops.map(o => [o.activityId, o.cmd, o.payloadTag]),
+        [
+            [8501, 74, 157],
+            [8501, 71, 154],
+            [8502, 70, 153],
+            [8502, 74, 157],
+            [8503, 70, 153]
+        ]
+    );
+    assert.strictEqual(summary.activityClaimed, 5);
+});
+
+test('ActivityCycle & reportActivitySnapshot: skips GROUP/CLIENT_DISPLAY shells, marks noAuto tags, fetches GetGroup for summary-only groups, keeps unknown bodyTag as 待适配', async () => {
+    const reports = [];
+    const bridge = { reportActivities: json => reports.push(JSON.parse(json)) };
+    const env = scenario({
+        List: ({ m }) => {
+            if (PBQ.num(m, 1) === 1) {
+                return new W()
+                    .msg(1, actGroup({ id: 2026122200, type: 1, name: '雪乡围炉组' }, [
+                        actChild({ id: 2026122201, type: 5, name: '纯展示页' }, 100, new W()),
+                        actChild({ id: 2026122202, type: 6, name: '收获掉落' }, 117, new W()),
+                        actChild({ id: 2026122203, type: 36, name: '祈愿池' }, 133, new W()),
+                        actChild({ id: 2026122204, type: 99, name: '未知未来活动' }, 199, new W().int(1, 1))
+                    ]))
+                    // Summary also lists group wrapper ID (must be suppressed) + summary-only group 开启新田园 (fetched via GetGroup)
+                    .msg(2, new W().int(1, 2026122200).str(2, '雪乡围炉组'))
+                    .msg(2, new W().int(1, 2026092200).str(2, '开启新田园'))
+                    .msg(2, new W().int(1, 2026092201).str(2, '开启新田园'))
+                    .finish();
+            }
+            return EMPTY;
+        },
+        GetGroup: ({ m }) => {
+            assert.strictEqual(PBQ.num(m, 1), 2026092200);
+            return new W().msg(1, actGroup({ id: 2026092200, type: 1, name: '开启新田园' }, [
+                actChild({ id: 2026092201, groupId: 2026092200, type: 25, name: '开启新田园' }, 123,
+                    new W().msg(4, new W().int(1, 1).int(2, 2)))
+            ])).finish();
+        },
+        Operate: () => EMPTY
+    }, { welfare: { ...WELFARE_OFF, autoActivity: true }, activityMonitor: true }, { bridge });
+
+    const summary = await env.run();
+
+    // GetGroup called once for summary-only group 2026092200 (2026092201 already covered after fetch)
+    assert.strictEqual(findCalls(env.calls, 'GetGroup').length, 1);
+    assert.strictEqual(summary.activityClaimed, 1, 'should claim active newbie_open fetched from summary-only group');
+
+    assert.strictEqual(reports.length, 1);
+    const byId = Object.fromEntries(reports[0].map(e => [e.id, e]));
+    assert.strictEqual(byId['2026122200'], undefined, 'GROUP wrapper shell must not be emitted');
+    assert.strictEqual(byId['2026122201'], undefined, 'CLIENT_DISPLAY must not be emitted');
+    assert.strictEqual(byId['2026092200'], undefined, 'fetched GROUP wrapper shell must not be emitted');
+
+    assert.strictEqual(byId['2026122202'].bodyTag, 117);
+    assert.strictEqual(byId['2026122202'].supported, false);
+    assert.strictEqual(byId['2026122202'].noAuto, true);
+
+    assert.strictEqual(byId['2026122203'].bodyTag, 133);
+    assert.strictEqual(byId['2026122203'].supported, false);
+    assert.strictEqual(byId['2026122203'].noAuto, true);
+
+    assert.strictEqual(byId['2026122204'].bodyTag, 199);
+    assert.strictEqual(byId['2026122204'].supported, false);
+    assert.strictEqual(byId['2026122204'].noAuto, false);
+
+    assert.strictEqual(byId['2026092201'].bodyTag, 123);
+    assert.strictEqual(byId['2026092201'].supported, true);
+    assert.strictEqual(byId['2026092201'].noAuto, false);
+
+    // Also verify direct reportActivitySnapshot type fallback for body-less summaries
+    const directReports = [];
+    env.api.reportActivitySnapshot([{
+        scene: 1,
+        allActivities: [
+            { id: 9001, type: 1, name: '壳' },
+            { id: 9002, type: 5, name: '纯展示' },
+            { id: 9003, type: 25, name: '开启新田园摘要' },
+            { id: 9004, type: 6, name: '掉落摘要' },
+            { id: 9005, type: 0, name: '未知摘要' }
+        ]
+    }], { reportActivities: json => directReports.push(JSON.parse(json)) });
+    assert.strictEqual(directReports.length, 1);
+    const directById = Object.fromEntries(directReports[0].map(e => [e.id, e]));
+    assert.strictEqual(directById['9001'], undefined);
+    assert.strictEqual(directById['9002'], undefined);
+    assert.strictEqual(directById['9003'].supported, true);
+    assert.strictEqual(directById['9003'].noAuto, false);
+    assert.strictEqual(directById['9004'].supported, false);
+    assert.strictEqual(directById['9004'].noAuto, true);
+    assert.strictEqual(directById['9005'].supported, false);
+    assert.strictEqual(directById['9005'].noAuto, false);
 });
 
 (async () => {

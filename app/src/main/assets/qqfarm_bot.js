@@ -19,7 +19,7 @@
     if (!G) { return; }
     if (G.__qqFarmAuto && G.__qqFarmAuto.__installed____) { return; }
 
-    var BOT_VERSION = '1.1.1';
+    var BOT_VERSION = '1.1.2';
     var BRIDGE_TAG = '[QQFARM_BRIDGE]';
 
     // ---------------------------------------------------------------------
@@ -1788,12 +1788,26 @@
     var DAY_SHARE_ID = 1;
     var SHARE_CHANNEL_PRIVATE = 1;
     var SHARE_TASK_RE = /分享|转发|晒/;
-    var SUPPORTED_ACTIVITY_BODY_TAGS = [103, 110, 112, 116, 119, 120, 122, 123, 124, 125, 126, 130, 131];
+    var SUPPORTED_ACTIVITY_BODY_TAGS = [102, 103, 105, 109, 110, 112, 116, 119, 120, 122, 123, 124, 125, 126, 130, 131];
+    var NO_AUTO_ACTIVITY_BODY_TAGS = [100, 101, 104, 106, 113, 114, 117, 118, 128, 129, 132, 133];
+    var SUPPORTED_ACTIVITY_TYPES = [3, 4, 8, 11, 13, 15, 19, 21, 23, 24, 25, 26, 28, 29, 30, 34];
+    var NO_AUTO_ACTIVITY_TYPES = [2, 5, 6, 7, 9, 16, 17, 20, 32, 33, 35, 36];
     var ACTIVITY_BODY_NAMES = {
+        100: 'empty',
+        101: 'rand_shop',
+        102: 'shop',
         103: 'daily_signin',
+        104: 'draw',
+        105: 'lottery',
+        106: 'qqgroup',
+        109: 'friend_recall',
         110: 'mega_event',
         112: 'progress_reward',
+        113: 'send_gift',
+        114: 'weather_mutant',
         116: 'charity_flower',
+        117: 'random_drop',
+        118: 'tech_tree',
         119: 'wish_sign',
         120: 'share_reward',
         122: 'growth_fund',
@@ -1801,8 +1815,12 @@
         124: 'task',
         125: 'invite_friend',
         126: 'global_count',
+        128: 'add_buff',
+        129: 'gift_send',
         130: 'maple_market',
-        131: 'invite_gift'
+        131: 'invite_gift',
+        132: 'gift_shop',
+        133: 'wish'
     };
     var TASK_TYPE_FARM_DAILY = 2;
     var TASK_TYPE_RANCH_DAILY = 5;
@@ -2822,11 +2840,13 @@
         var head = decodeActivityHead(PB.sub(m, 1));
         var detected = detectActivityBody(m);
         var supported = SUPPORTED_ACTIVITY_BODY_TAGS.indexOf(detected.bodyTag) >= 0;
+        var noAuto = NO_AUTO_ACTIVITY_BODY_TAGS.indexOf(detected.bodyTag) >= 0;
         return {
             head: head,
             bodyTag: detected.bodyTag,
             bodyName: ACTIVITY_BODY_NAMES[detected.bodyTag] || '',
             supported: supported,
+            noAuto: noAuto,
             body: detected.body
         };
     }
@@ -2861,7 +2881,27 @@
         var body = item.body;
         var name = item.head.name || item.bodyName || String(bodyTag);
 
-        if (bodyTag === 103) { // daily_signin
+        if (bodyTag === 102) { // shop (100% free items ONLY)
+            var shopGoods = PB.list(body, 1);
+            var shopClaimed = 0;
+            for (var sgi = 0; sgi < shopGoods.length && shopClaimed < 5 && !state.tripped; sgi++) {
+                var g = shopGoods[sgi];
+                var goodsId = PB.int(g, 1);
+                if (!(goodsId > 0)) { continue; }
+                if (PB.bool(g, 17) || PB.bool(g, 18)) { continue; }
+                if (PB.int(g, 9) > 0) { continue; }
+                var purchaseLimit = PB.int(g, 4);
+                var purchasedCount = PB.int(g, 5);
+                if (purchaseLimit > 0 && purchasedCount >= purchaseLimit) { continue; }
+                if (PB.list(g, 2).length === 0) { continue; }
+                var condHints = PB.list(g, 13);
+                if (condHints.some(function (ch) { return !PB.bool(ch, 3); })) { continue; }
+                var costs = PB.list(g, 3);
+                if (costs.some(function (c) { return PB.int(c, 2) > 0; })) { continue; }
+                shopClaimed++;
+                yield* operateActivity(actId, 1, 101, new PB.Writer().int(1, goodsId).int(2, 1), summary, name + '·免费礼包', bodyTag);
+            }
+        } else if (bodyTag === 103) { // daily_signin
             if (!PB.bool(body, 1)) {
                 var rewards = PB.list(body, 2);
                 var rewardId = 0;
@@ -2872,6 +2912,19 @@
                 if (rewardId > 0) {
                     yield* operateActivity(actId, 4, 103, new PB.Writer().int(1, rewardId), summary, name, bodyTag);
                 }
+            }
+        } else if (bodyTag === 105) { // lottery (FREE draws ONLY, paid_count = 0)
+            var freeRemaining = PB.int(body, 1);
+            if (freeRemaining > 0) {
+                var freeDrawCount = Math.min(freeRemaining, 5);
+                yield* operateActivity(actId, 9, 107, new PB.Writer().int(1, freeDrawCount).int(2, 0), summary, name + '·免费抽奖', bodyTag);
+            }
+        } else if (bodyTag === 109) { // friend_recall
+            if (PB.int(body, 5) > 0) {
+                yield* operateActivity(actId, 19, 117, null, summary, name + '·召回奖励', bodyTag);
+            }
+            if (PB.int(body, 15) > 0) {
+                yield* operateActivity(actId, 20, 118, null, summary, name + '·回归礼', bodyTag);
             }
         } else if (bodyTag === 123) { // newbie_open
             var days = PB.list(body, 4);
@@ -2949,7 +3002,9 @@
             var sum = PB.sub(body, 1);
             var daily = sum && PB.sub(sum, 3);
             var milestones = sum ? PB.list(sum, 5) : [];
-            if (daily && !PB.bool(daily, 2)) {
+            var firstShareReward = sum ? PB.int(sum, 7) : 0;
+            var redDots = sum && PB.sub(sum, 8);
+            if (daily && !PB.bool(daily, 2) && (firstShareReward > 0 || (redDots && PB.bool(redDots, 4)))) {
                 yield* operateActivity(actId, 70, 153, null, summary, name + '·每日分享', bodyTag);
             }
             if (daily && !PB.bool(daily, 3)) {
@@ -3001,10 +3056,24 @@
     function* activityCycle(summary, sharedSet) {
         var nowMs = ts();
         var getGroupCount = 0;
+        var fetchedGroupIds = Object.create(null);
         var scenes = [];
         var activeChildren = [];
         var seenChildIds = Object.create(null);
         var shareSeen = sharedSet || Object.create(null);
+
+        function recordActiveChildren(groupHead, children) {
+            if (!groupHead || !isActivityActive(groupHead, nowMs, false)) { return; }
+            for (var ci = 0; ci < children.length; ci++) {
+                var child = children[ci];
+                if (!child.head || !isActivityActive(child.head, nowMs, false)) { continue; }
+                var cid = String(child.head.id);
+                if (child.head.id > 0 && !seenChildIds[cid]) {
+                    seenChildIds[cid] = true;
+                    activeChildren.push(child);
+                }
+            }
+        }
 
         for (var si = 0; si < 2 && !state.tripped; si++) {
             var sceneId = si === 0 ? SCENE_OLD_FARM : SCENE_BIG_FARM;
@@ -3013,6 +3082,27 @@
             var rawGroups = PB.list(reply, 1);
             var rawSummaries = PB.list(reply, 2);
             var groups = [];
+            var knownGroupIds = Object.create(null);
+            var knownActIds = Object.create(null);
+
+            function markGroupKnown(groupHead, children) {
+                if (groupHead) {
+                    if (groupHead.id > 0) {
+                        knownGroupIds[String(groupHead.id)] = true;
+                        knownActIds[String(groupHead.id)] = true;
+                    }
+                    if (groupHead.groupId > 0) {
+                        knownGroupIds[String(groupHead.groupId)] = true;
+                    }
+                }
+                for (var mi = 0; mi < children.length; mi++) {
+                    var ch = children[mi] && children[mi].head;
+                    if (!ch) { continue; }
+                    if (ch.id > 0) { knownActIds[String(ch.id)] = true; }
+                    if (ch.groupId > 0) { knownGroupIds[String(ch.groupId)] = true; }
+                }
+            }
+
             for (var gi = 0; gi < rawGroups.length && !state.tripped; gi++) {
                 var rawGroup = rawGroups[gi];
                 var groupHead = decodeActivityHead(PB.sub(rawGroup, 1));
@@ -3020,7 +3110,8 @@
                 var rawChildren = PB.list(rawGroup, 2);
                 if (!rawChildren.length && isActivityActive(groupHead, nowMs, false) && getGroupCount < 6) {
                     var targetGroupId = groupHead.groupId || groupHead.id;
-                    if (targetGroupId > 0) {
+                    if (targetGroupId > 0 && !fetchedGroupIds[String(targetGroupId)]) {
+                        fetchedGroupIds[String(targetGroupId)] = true;
                         getGroupCount++;
                         var groupReply = yield* optionalCall(SVC.activity, 'GetGroup', new PB.Writer().int(1, targetGroupId));
                         var fetchedGroup = groupReply && PB.sub(groupReply, 1);
@@ -3031,19 +3122,40 @@
                 }
                 var children = rawChildren.map(decodeActivityChild);
                 groups.push({ head: groupHead, children: children });
-                if (isActivityActive(groupHead, nowMs, false)) {
-                    for (var ci = 0; ci < children.length; ci++) {
-                        var child = children[ci];
-                        if (!child.head || !isActivityActive(child.head, nowMs, false)) { continue; }
-                        var cid = String(child.head.id);
-                        if (child.head.id > 0 && !seenChildIds[cid]) {
-                            seenChildIds[cid] = true;
-                            activeChildren.push(child);
-                        }
-                    }
-                }
+                markGroupKnown(groupHead, children);
+                recordActiveChildren(groupHead, children);
             }
             var allActivities = rawSummaries.map(decodeActivitySummary).filter(Boolean);
+            var summaryCandidates = [];
+            for (var pass = 0; pass < 2; pass++) {
+                for (var sai = 0; sai < allActivities.length; sai++) {
+                    var sa = allActivities[sai];
+                    if (!isActivityActive(sa, nowMs, true)) { continue; }
+                    var isGroupLike = (sa.groupId > 0) || (sa.type === 1 && sa.id > 0) || (sa.id > 0 && sa.id % 100 === 0);
+                    if ((pass === 0) !== isGroupLike) { continue; }
+                    summaryCandidates.push(sa);
+                }
+            }
+            for (var sci = 0; sci < summaryCandidates.length && getGroupCount < 6 && !state.tripped; sci++) {
+                var sumItem = summaryCandidates[sci];
+                var targetId = sumItem.groupId > 0 ? sumItem.groupId : sumItem.id;
+                if (!(targetId > 0)) { continue; }
+                if (knownActIds[String(sumItem.id)] || knownGroupIds[String(targetId)] || fetchedGroupIds[String(targetId)]) {
+                    continue;
+                }
+                fetchedGroupIds[String(targetId)] = true;
+                getGroupCount++;
+                var extraReply = yield* optionalCall(SVC.activity, 'GetGroup', new PB.Writer().int(1, targetId));
+                var extraGroup = extraReply && PB.sub(extraReply, 1);
+                var extraHead = extraGroup && decodeActivityHead(PB.sub(extraGroup, 1));
+                if (!extraHead || !(extraHead.id > 0)) { continue; }
+                var extraChildren = PB.list(extraGroup, 2).map(decodeActivityChild);
+                if (!knownGroupIds[String(extraHead.id)]) {
+                    groups.push({ head: extraHead, children: extraChildren });
+                }
+                markGroupKnown(extraHead, extraChildren);
+                recordActiveChildren(extraHead, extraChildren);
+            }
             scenes.push({ scene: sceneId, groups: groups, allActivities: allActivities });
         }
 
@@ -3566,36 +3678,64 @@
     // Accept already decoded, read-only scene snapshots. Never initiate network traffic here.
     function reportActivitySnapshot(scenes, bridge) {
         if (state.cfg.activityMonitor !== true || !Array.isArray(scenes)) { return; }
-        var seen = Object.create(null), entries = [], now = Date.now();
+        var seen = Object.create(null), suppressed = Object.create(null), entries = [], now = Date.now();
         function millis(t) { return t < 1e12 ? t * 1000 : t; }
         function active(item, summary) {
             return item && (summary || item.status === 1 || item.status === 3) &&
                 (!item.startTime || millis(item.startTime) <= now) && (!item.endTime || millis(item.endTime) > now);
         }
         function add(head, scene, groupId, child) {
+            if (!head) { return; }
             var id = String(head.id);
             if (!/^[1-9]\d{0,18}$/.test(id) || seen[id] || entries.length >= 100) { return; }
+            var headType = Number(head.type || 0);
+            if (headType === 1 || headType === 5) {
+                seen[id] = true;
+                return;
+            }
             seen[id] = true;
+            var bodyTag = Number(child && child.bodyTag || 0);
+            var supported = child
+                ? (child.supported === true || (bodyTag > 0 ? SUPPORTED_ACTIVITY_BODY_TAGS.indexOf(bodyTag) >= 0 : SUPPORTED_ACTIVITY_TYPES.indexOf(headType) >= 0))
+                : (SUPPORTED_ACTIVITY_TYPES.indexOf(headType) >= 0);
+            var noAuto = !supported && (child
+                ? (child.noAuto === true || (bodyTag > 0 ? NO_AUTO_ACTIVITY_BODY_TAGS.indexOf(bodyTag) >= 0 : NO_AUTO_ACTIVITY_TYPES.indexOf(headType) >= 0))
+                : (NO_AUTO_ACTIVITY_TYPES.indexOf(headType) >= 0));
             entries.push({ id: id, scene: scene, groupId: String(head.groupId || groupId || 0),
-                name: String(head.name || id).slice(0, 80), type: Number(head.type || 0),
-                bodyTag: Number(child && child.bodyTag || 0), bodyName: String(child && child.bodyName || '').slice(0, 48),
-                supported: !!child && child.supported === true, startTime: Number(head.startTime || 0),
+                name: String(head.name || id).slice(0, 80), type: headType,
+                bodyTag: bodyTag, bodyName: String((child && child.bodyName) || ACTIVITY_BODY_NAMES[bodyTag] || '').slice(0, 48),
+                supported: supported, noAuto: noAuto, startTime: Number(head.startTime || 0),
                 endTime: Number(head.endTime || 0), status: Number(head.status || 0) });
         }
         var valid = scenes.filter(function (s) { return s && (s.scene === 1 || s.scene === 2); });
         if (!valid.length) { return; }
         valid.forEach(function (s) {
             (s.groups || []).forEach(function (group) {
-                if (!group || !active(group.head)) { return; }
-                (group.children || []).forEach(function (child) {
-                    if (child && active(child.head)) { add(child.head, s.scene, group.head.id, child); }
+                if (!group || !group.head) { return; }
+                var children = group.children || [];
+                if (!active(group.head)) {
+                    suppressed[String(group.head.id)] = true;
+                    children.forEach(function (child) {
+                        if (child && child.head) { suppressed[String(child.head.id)] = true; }
+                    });
+                    return;
+                }
+                children.forEach(function (child) {
+                    if (!child || !child.head) { return; }
+                    if (active(child.head)) { add(child.head, s.scene, group.head.id, child); }
+                    else { suppressed[String(child.head.id)] = true; }
                 });
-                add(group.head, s.scene);
+                var headType = Number(group.head.type || 0);
+                if (headType === 1 || headType === 5 || children.length > 0) {
+                    suppressed[String(group.head.id)] = true;
+                } else {
+                    add(group.head, s.scene);
+                }
             });
         });
         valid.forEach(function (s) {
             (s.allActivities || []).forEach(function (item) {
-                if (active(item, true)) { add(item, s.scene); }
+                if (active(item, true) && !suppressed[String(item.id)]) { add(item, s.scene); }
             });
         });
         var json = JSON.stringify(entries);

@@ -1,5 +1,7 @@
 package io.github.deaanchora.qqfarm
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -8,6 +10,8 @@ import org.junit.Test
 class ActivityMonitorTest {
     private val farm = ActivityEntry("1", 1, "签到", 103, true)
     private val ranch = ActivityEntry("2", 2, "牧场节", 135, false)
+    private val passive = ActivityEntry("3", 1, "随机掉落", 117, false, noAuto = true)
+    private val unknownNoBody = ActivityEntry("4", 2, "神秘活动", 0, false, noAuto = false)
 
     @Test fun deduplicatesAcrossScenesAndReports() {
         val batch = listOf(farm, farm.copy(scene = 2), ranch, ranch)
@@ -28,6 +32,32 @@ class ActivityMonitorTest {
     @Test fun describesSceneAndSupport() {
         assertEquals("[农场] 签到（已自动适配）", farm.summary())
         assertEquals("[牧场] 牧场节（待适配 body=135）", ranch.summary())
+        assertEquals("[农场] 随机掉落（无需自动）", passive.summary())
+        assertEquals("[牧场] 神秘活动（待适配）", unknownNoBody.summary())
+        assertEquals(
+            "[农场] 签到（已自动适配）",
+            farm.copy(noAuto = true).summary()
+        )
+    }
+
+    @Test fun parsesAndPersistsNoAutoFlag() {
+        val raw = JSONArray()
+            .put(JSONObject().put("id", "10").put("scene", 1).put("name", "免费商店").put("bodyTag", 102).put("supported", true).put("noAuto", false))
+            .put(JSONObject().put("id", "11").put("scene", 1).put("name", "祈愿池").put("bodyTag", 133).put("supported", false).put("noAuto", true))
+            .put(JSONObject().put("id", "12").put("scene", 2).put("name", "旧格式活动").put("bodyTag", 199).put("supported", false))
+        val parsed = ActivityMonitor.entries(raw)
+        assertEquals(3, parsed.size)
+        assertFalse(parsed[0].noAuto)
+        assertTrue(parsed[1].noAuto)
+        assertEquals("[农场] 祈愿池（无需自动）", parsed[1].summary())
+        assertFalse(parsed[2].noAuto)
+        assertEquals("[牧场] 旧格式活动（待适配 body=199）", parsed[2].summary())
+
+        val persisted = ActivityMonitor.serializeEntries(parsed)
+        assertEquals(false, persisted.getJSONObject(0).getBoolean("noAuto"))
+        assertEquals(true, persisted.getJSONObject(1).getBoolean("noAuto"))
+        assertEquals(false, persisted.getJSONObject(2).getBoolean("noAuto"))
+        assertEquals(parsed, ActivityMonitor.entries(persisted))
     }
 
     @Test fun onlyQqCanReport() {
