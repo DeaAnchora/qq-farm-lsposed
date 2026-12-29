@@ -220,6 +220,9 @@ function makeServer() {
             case 'GetMallListBySlotType':
             case 'CheckCanShare':
             case 'GetActiveNPC':
+            case 'GetTravelInfo':
+            case 'GetDogInfo':
+            case 'GetCardBook':
             case 'List': return reply(EMPTY);
             case 'ShopProfiles': {
                 stats.shopProfiles++;
@@ -951,7 +954,7 @@ test('牧场：收获动物/货架 + 清扫 + 喂食 + 添草', async () => {
     assert.strictEqual(PBQ.num(addFeed[0].m, 1), 8101, '草料机实例 ID');
     assert.strictEqual(PBQ.num(addFeed[0].m, 2), 10, 'add_count');
     assert.strictEqual(PBQ.num(addFeed[0].m, 3), 0, 'use_gold=false');
-    assert.strictEqual(PBQ.num(addFeed[0].m, 4), HOST_GID);
+    assert.strictEqual(PBQ.num(addFeed[0].m, 4), 0, '自家草料机添草 host_gid=0');
     assert.strictEqual(addFeed[0].service, 'gamepb.homesteadpb.FeedMachineService');
 });
 
@@ -1158,7 +1161,7 @@ test('配置同步：updateConfig 生效并影响执行分支', async () => {
     const env = bootFarm(server);
     env.api.updateConfig({
         enabled: false, delayMin: 0, delayMax: 0,
-        farm: { harvest: false, removeDead: false, care: false, plant: false, sell: false, dailyTask: false },
+        farm: { harvest: false, removeDead: false, care: false, plant: false, sell: false, dailyTask: false, petTravel: false },
         ranch: { enabled: false, harvest: false, place: false, feed: false, cleanStroke: false, dailyTask: false },
         welfare: { mallDailyFree: false, dailyShare: false, mysteryShop: false, rareShop: false, autoActivity: false, claimMail: false }
     });
@@ -1206,7 +1209,7 @@ test('PB 编解码：请求字节可被独立实现解析（往返一致）', as
 
 // New features use separately constructed protobuf fixtures, not the bot's writer.
 const WELFARE_OFF = { mallDailyFree: false, dailyShare: false, mysteryShop: false, rareShop: false, autoActivity: false, claimMail: false };
-const FARM_OFF = { harvest: false, removeDead: false, care: false, plant: false, sell: false, dailyTask: false };
+const FARM_OFF = { harvest: false, removeDead: false, care: false, plant: false, sell: false, dailyTask: false, petTravel: false };
 const RANCH_OFF = { enabled: false, harvest: false, place: false, feed: false, cleanStroke: false, dailyTask: false };
 function scenario(handlers, config = {}, sandboxExtra) {
     const calls = [];
@@ -2634,9 +2637,9 @@ test('ActivityCycle: queries both scenes, claims all 13 safe free activity types
     const summary = await env.run();
     await new Promise(setImmediate);
 
-    // Verified both scene 1 and scene 2 queried
+    // Verified all 3 scenes (farm, ranch, restaurant) queried
     const listCalls = findCalls(env.calls, 'List');
-    assert.deepStrictEqual(listCalls.map(c => PBQ.num(c.m, 1)), [1, 2]);
+    assert.deepStrictEqual(listCalls.map(c => PBQ.num(c.m, 1)), [1, 2, 3]);
     assert.ok(listCalls.every(c => c.service === 'gamepb.activitypb.ActivityService'));
 
     // GetGroup called once for active empty group 1000 (not for ended group)
@@ -2681,10 +2684,10 @@ test('ActivityCycle: queries both scenes, claims all 13 safe free activity types
         [4004, 98, 198, 0],    // maple_market daily 2
         [4004, 99, 199, 0],    // maple_market red packet
         [4005, 84, 184, 71],   // invite_friend
-        [4006, 110, 210, 0]    // invite_gift
+        [4006, 110, 210, 81]   // invite_gift passes claimable tier_ids
     ];
     assert.deepStrictEqual(
-        parsed.map(o => [o.activityId, o.cmd, o.payloadTag, o.payload ? PBQ.num(o.payload, 1) : 0]),
+        parsed.map(o => [o.activityId, o.cmd, o.payloadTag, o.payload ? (PBQ.ints(o.payload, 1)[0] || PBQ.num(o.payload, 1)) : 0]),
         expectedOps
     );
     assert.strictEqual(summary.activityClaimed, expectedOps.length);
@@ -2749,7 +2752,7 @@ test('ActivityCycle: autoActivity=false with activityMonitor=true discovers and 
 
     const summary = await env.run();
     assert.strictEqual(summary.activityClaimed, 0);
-    assert.strictEqual(findCalls(env.calls, 'List').length, 2);
+    assert.strictEqual(findCalls(env.calls, 'List').length, 3);
     assert.strictEqual(findCalls(env.calls, 'Operate').length, 0, 'must not call Operate when autoActivity is false');
     assert.strictEqual(reports.length, 1);
     assert.ok(reports[0].some(e => e.id === '7001' && e.bodyTag === 103 && e.supported === true));
@@ -3257,6 +3260,388 @@ test('ActivityCycle & reportActivitySnapshot: skips GROUP/CLIENT_DISPLAY shells,
     assert.strictEqual(directById['9004'].noAuto, true);
     assert.strictEqual(directById['9005'].supported, false);
     assert.strictEqual(directById['9005'].noAuto, false);
+});
+
+// ---------------------------------------------------------------------------
+// Dec-29 Activity Engine fixes, Pet Travel automation, and Fruit Sell fixes
+// ---------------------------------------------------------------------------
+test('ActivityCycle Dec-29: queries scene 3 (RESTAURANT) and fetches >6 active groups (9 groups) without truncation', async () => {
+    const reports = [];
+    const bridge = { reportActivities: json => reports.push(JSON.parse(json)) };
+    const groupIds = [2026120100, 2026120200, 2026120300, 2026120400, 2026120500, 2026120600, 2026120700, 2026122600, 2026122800];
+    const env = scenario({
+        List: ({ m }) => {
+            const scene = PBQ.num(m, 1);
+            if (scene === 1) {
+                const w = new W();
+                for (let i = 0; i < 8; i++) {
+                    w.msg(1, actGroup({ id: groupIds[i], groupId: groupIds[i], type: 1, name: '农场组' + (i + 1) }));
+                }
+                return w.finish();
+            }
+            if (scene === 3) {
+                return new W()
+                    .msg(1, actGroup({ id: groupIds[8], groupId: groupIds[8], type: 1, name: '餐厅开业大吉组' }))
+                    .finish();
+            }
+            return EMPTY;
+        },
+        GetGroup: ({ m }) => {
+            const gid = PBQ.num(m, 1);
+            const childId = gid + 1;
+            return new W().msg(1, actGroup({ id: gid, groupId: gid, type: 1, name: '组' + gid }, [
+                actChild({ id: childId, groupId: gid, type: 4, name: '签到' + childId }, 103,
+                    new W().bool(1, false).msg(2, new W().int(1, 1)))
+            ])).finish();
+        },
+        Operate: () => EMPTY
+    }, { welfare: { ...WELFARE_OFF, autoActivity: true }, activityMonitor: true }, { bridge });
+
+    const summary = await env.run();
+    const listScenes = findCalls(env.calls, 'List').map(c => PBQ.num(c.m, 1));
+    assert.deepStrictEqual(listScenes, [1, 2, 3]);
+    assert.strictEqual(findCalls(env.calls, 'GetGroup').length, 9, 'all 9 active groups must be fetched without cap=6 truncation');
+    assert.strictEqual(summary.activityClaimed, 9);
+    assert.strictEqual(reports.length, 1);
+    const restEntry = reports[0].find(e => e.id === '2026122801');
+    assert.ok(restEntry, 'scene 3 activity must be reported in activity monitor');
+    assert.strictEqual(restEntry.scene, 3);
+    assert.strictEqual(restEntry.bodyTag, 103);
+    assert.strictEqual(restEntry.supported, true);
+});
+
+test('ActivityCycle Dec-29: bodyTag=122 growth_fund supports flat condition-reached free tiers AND grouped tracks (field 10), dedups tiers, never buys/unlocks', async () => {
+    const flatBody = new W()
+        .bool(1, false) // locked pass
+        // tier 1: state=1 (LOCKED) but conditions[].reached(4)=true -> free_reward claimable!
+        .msg(3, new W().int(1, 1).int(4, 1)
+            .msg(2, new W().str(1, 'score').int(2, 100).int(3, 100).bool(4, true))
+            .msg(5, buildItem(1001, 50)).bool(6, false)
+            .msg(3, buildItem(1004, 10)).bool(7, false))
+        // tier 2: state=1, conditions[].reached=false -> NOT claimable
+        .msg(3, new W().int(1, 2).int(4, 1)
+            .msg(2, new W().str(1, 'score').int(2, 50).int(3, 200).bool(4, false))
+            .msg(5, buildItem(1001, 50)).bool(6, false))
+        // tier 3: reached=true, free_claimed=true, pass locked -> NOT claimable
+        .msg(3, new W().int(1, 3).int(4, 1)
+            .msg(2, new W().str(1, 'score').int(2, 300).int(3, 300).bool(4, true))
+            .msg(5, buildItem(1001, 50)).bool(6, true)
+            .msg(3, buildItem(1004, 10)).bool(7, false))
+        // tier 4: server claimable flag (field 10) = true -> claimable
+        .msg(3, new W().int(1, 4).int(4, 1).bool(10, true).msg(5, buildItem(1001, 20)).bool(6, false));
+
+    const groupedBody = new W()
+        .bool(1, false)
+        // duplicate tier 101 in flat tiers AND group 1 -> must only claim once!
+        .msg(3, new W().int(1, 101).int(4, 1).bool(9, true).msg(5, buildItem(1001, 10)).bool(6, false))
+        // group 1 (free track: active even when unlocked=false)
+        .msg(10, new W().int(1, 1).bool(2, false)
+            .msg(3, new W().int(1, 101).bool(9, true).msg(3, buildItem(1001, 10)).bool(7, false))
+            .msg(3, new W().int(1, 102).bool(9, true).msg(3, buildItem(1001, 20)).bool(7, false))
+            .msg(3, new W().int(1, 103).bool(9, true).msg(3, buildItem(1001, 30)).bool(7, true)) // already claimed
+            .msg(3, new W().int(1, 104).bool(9, false).msg(3, buildItem(1001, 40)).bool(7, false))) // not reached
+        // group 2 (paid track, locked -> skipped)
+        .msg(10, new W().int(1, 2).bool(2, false)
+            .msg(3, new W().int(1, 201).bool(9, true).msg(3, buildItem(1004, 50)).bool(7, false)))
+        // group 3 (paid track, unlocked -> claimed)
+        .msg(10, new W().int(1, 3).bool(2, true)
+            .msg(3, new W().int(1, 301).bool(9, true).msg(3, buildItem(1004, 60)).bool(7, false)));
+
+    const env = scenario({
+        List: ({ m }) => PBQ.num(m, 1) === 1
+            ? new W().msg(1, actGroup({ id: 9100, type: 1, name: '通行证组' }, [
+                actChild({ id: 9101, type: 23, name: '川蜀纪行' }, 122, flatBody),
+                actChild({ id: 9102, type: 23, name: '爆单计划' }, 122, groupedBody)
+            ])).finish()
+            : EMPTY,
+        Operate: () => EMPTY
+    }, { welfare: { ...WELFARE_OFF, autoActivity: true } });
+
+    const summary = await env.run();
+    const ops = findCalls(env.calls, 'Operate').map(parseOperate);
+    assert.ok(!ops.some(o => [75, 100, 102, 103].includes(o.cmd)), 'must NEVER call unlock/buy_exp/buy_offer/send_gift');
+    assert.deepStrictEqual(
+        ops.map(o => [o.activityId, o.cmd, o.payloadTag, PBQ.num(o.payload, 1)]),
+        [
+            [9101, 76, 200, 1],
+            [9101, 76, 200, 4],
+            [9102, 76, 200, 101],
+            [9102, 76, 200, 102],
+            [9102, 76, 200, 301]
+        ]
+    );
+    assert.strictEqual(summary.activityClaimed, 5);
+});
+
+test('ActivityCycle Dec-29: bodyTag=131 invite_gift sends tier_ids in InviteGiftClaimAllReq and claims self welfare when eligible', async () => {
+    const body = new W()
+        .int(1, 3)
+        .msg(2, new W().int(1, 10).int(4, 3)) // claimed
+        .msg(2, new W().int(1, 20).int(4, 2)) // claimable
+        .msg(2, new W().int(1, 30).int(4, 2)) // claimable
+        .msg(2, new W().int(1, 40).int(4, 1)) // locked
+        .msg(3, new W().int(1, 2).msg(3, buildItem(1001, 500)).bool(6, false)) // matching my_invitee_type=2, unclaimed
+        .msg(3, new W().int(1, 1).msg(3, buildItem(1001, 200)).bool(6, true))
+        .int(4, 2); // my_invitee_type = 2
+
+    const env = scenario({
+        List: ({ m }) => PBQ.num(m, 1) === 3
+            ? new W().msg(1, actGroup({ id: 9200, type: 1, name: '餐厅相聚组' }, [
+                actChild({ id: 9201, type: 34, name: '餐厅相聚' }, 131, body)
+            ])).finish()
+            : EMPTY,
+        Operate: () => EMPTY
+    }, { welfare: { ...WELFARE_OFF, autoActivity: true } });
+
+    const summary = await env.run();
+    const ops = findCalls(env.calls, 'Operate').map(parseOperate);
+    assert.strictEqual(ops.length, 2);
+    assert.strictEqual(ops[0].activityId, 9201);
+    assert.strictEqual(ops[0].cmd, 110);
+    assert.strictEqual(ops[0].payloadTag, 210);
+    assert.deepStrictEqual(PBQ.ints(ops[0].payload, 1), [20, 30]);
+    assert.strictEqual(ops[1].activityId, 9201);
+    assert.strictEqual(ops[1].cmd, 112);
+    assert.strictEqual(ops[1].payloadTag, 212);
+    assert.strictEqual(summary.activityClaimed, 2);
+});
+
+test('ActivityCycle Dec-29: bodyTag=134 report (AnnualReport) claims unclaimed reward_ids and skips claimed', async () => {
+    const reports = [];
+    const bridge = { reportActivities: json => reports.push(JSON.parse(json)) };
+    const reportBody = new W()
+        .msg(3, new W().int(1, 501).msg(2, buildItem(1001, 100)).bool(3, true))  // claimed -> skip
+        .msg(3, new W().int(1, 502).msg(2, buildItem(1001, 200)).bool(3, false)) // claim!
+        .msg(3, new W().int(1, 503).msg(2, buildItem(1001, 300)).bool(3, false)); // claim!
+
+    const env = scenario({
+        List: ({ m }) => PBQ.num(m, 1) === 1
+            ? new W().msg(1, actGroup({ id: 9300, type: 1, name: '年度报告组' }, [
+                actChild({ id: 9301, type: 37, name: '农场年度报告' }, 134, reportBody)
+            ])).finish()
+            : EMPTY,
+        Operate: () => EMPTY
+    }, { welfare: { ...WELFARE_OFF, autoActivity: true }, activityMonitor: true }, { bridge });
+
+    const summary = await env.run();
+    const ops = findCalls(env.calls, 'Operate').map(parseOperate);
+    assert.deepStrictEqual(
+        ops.map(o => [o.activityId, o.cmd, o.payloadTag, PBQ.num(o.payload, 1)]),
+        [
+            [9301, 124, 237, 502],
+            [9301, 124, 237, 503]
+        ]
+    );
+    assert.strictEqual(summary.activityClaimed, 2);
+    assert.strictEqual(reports[0][0].bodyTag, 134);
+    assert.strictEqual(reports[0][0].bodyName, 'report');
+    assert.strictEqual(reports[0][0].supported, true);
+});
+
+test('PetTravel: claims initial item, settle, letters, dispatches idle non-guarding dog with bag food+toy, and claims cardbook progress rewards', async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    function travelSummaryProto({ initialPending = false, pendingSettle = false, phaseEntries = [], fatigueEntries = [], items = [], goods = [], letters = [], travelEndSec = 0 } = {}) {
+        const ts = new W();
+        for (const [k, v] of fatigueEntries) ts.msg(1, new W().int(1, k).int(2, v));
+        for (const [k, v] of phaseEntries) ts.msg(2, new W().int(1, k).int(2, v));
+        if (travelEndSec) ts.int(6, travelEndSec);
+        const w = new W().msg(2, ts);
+        if (pendingSettle) w.msg(5, new W().msg(4, new W().int(1, 1)));
+        for (const [id, cnt] of items) w.msg(7, buildItem(id, cnt));
+        for (const g of goods) {
+            w.msg(8, new W().int(1, g.goodsId).int(2, g.boughtNum || 0).int(3, g.price)
+                .int(4, g.limitCount || 0).bool(5, g.unlocked !== false).int(6, g.itemId).int(7, 1));
+        }
+        for (const uid of letters) w.msg(9, new W().int(1, uid).int(2, 10));
+        if (initialPending) w.msg(10, new W().bool(1, true));
+        return w;
+    }
+
+    const afterInitial = travelSummaryProto({
+        pendingSettle: true,
+        phaseEntries: [[202, 3]],
+        items: [[7001, 2], [7002, 1], [8001, 1]],
+        goods: [
+            { goodsId: 1, itemId: 7001, price: 500 },
+            { goodsId: 2, itemId: 7002, price: 200 }
+        ],
+        letters: [901, 902]
+    });
+    const afterSettle = travelSummaryProto({
+        pendingSettle: false,
+        phaseEntries: [[202, 0]],
+        fatigueEntries: [[201, nowSec - 10], [202, nowSec + 3600], [203, 0]],
+        items: [[7001, 2], [7002, 1], [8001, 1]],
+        goods: [
+            { goodsId: 1, itemId: 7001, price: 500 },
+            { goodsId: 2, itemId: 7002, price: 200 }
+        ],
+        letters: [901, 902]
+    });
+
+    const env = scenario({
+        GetTravelInfo: () => new W().msg(1, travelSummaryProto({ initialPending: true })).finish(),
+        ClaimInitialItem: () => new W().msg(1, afterInitial).finish(),
+        ClaimSettle: () => new W().msg(1, afterSettle).finish(),
+        ClaimLetter: () => EMPTY,
+        GetDogInfo: () => new W()
+            .msg(1, new W().int(1, 201).bool(6, true).bool(7, true))  // guarding dog (deployed=201) -> skip
+            .msg(1, new W().int(1, 202).bool(6, true).bool(7, true))  // fatigued -> skip
+            .msg(1, new W().int(1, 203).bool(6, true).bool(7, true))  // idle non-guarding -> PICK!
+            .int(2, 201)
+            .finish(),
+        PlaceItem: () => EMPTY,
+        GetCardBook: () => new W()
+            .msg(1, new W().int(1, 5001).int(2, 1))
+            .msg(1, new W().int(1, 5002).int(2, 2))
+            .msg(2, new W().int(1, 1).intList(2, [601])) // 601 already claimed
+            .finish(),
+        ClaimBookProgressReward: () => new W().msg(2, new W().int(1, 1).intList(2, [601, 602])).finish()
+    }, { farm: { ...FARM_OFF, petTravel: true } });
+
+    exposeTables(env, {
+        TravelFood: { configs: [{ food_id: 7001 }, { food_id: 7002 }] },
+        TravelToy: { configs: [{ toy_id: 8001 }] },
+        Card: { configs: [{ id: 5001, book_id: 1 }, { id: 5002, book_id: 1 }, { id: 5003, book_id: 1 }] },
+        BookProgressReward: {
+            configs: [
+                { id: 601, book_id: 1, required_unique_card_count: 1 }, // already claimed
+                { id: 602, book_id: 1, required_unique_card_count: 2 }, // claimable!
+                { id: 603, book_id: 1, required_unique_card_count: 3 }  // not reached
+            ]
+        }
+    });
+
+    const summary = await env.run();
+    assert.strictEqual(findCalls(env.calls, 'ClaimInitialItem').length, 1);
+    assert.strictEqual(findCalls(env.calls, 'ClaimSettle').length, 1);
+    assert.deepStrictEqual(findCalls(env.calls, 'ClaimLetter').map(c => PBQ.num(c.m, 1)), [901, 902]);
+    assert.strictEqual(findCalls(env.calls, 'BuyGoods').length, 0, 'bag already has food, must not buy');
+
+    const [place] = findCalls(env.calls, 'PlaceItem');
+    assert.ok(place, 'should dispatch idle dog via PlaceItem');
+    assert.strictEqual(place.service, 'gamepb.travelpb.TravelService');
+    assert.strictEqual(PBQ.num(place.m, 3), 203, 'must pick idle non-guarding non-fatigued dog 203');
+    const foods = PBQ.subs(place.m, 1);
+    assert.strictEqual(foods.length, 1);
+    assert.strictEqual(PBQ.num(foods[0], 1), 7002, 'should prefer cheapest owned food 7002');
+    assert.strictEqual(PBQ.num(foods[0], 2), 1);
+    const toys = PBQ.subs(place.m, 2);
+    assert.strictEqual(toys.length, 1);
+    assert.strictEqual(PBQ.num(toys[0], 1), 8001);
+    assert.strictEqual(PBQ.num(toys[0], 2), 1);
+
+    const cbClaims = findCalls(env.calls, 'ClaimBookProgressReward');
+    assert.strictEqual(cbClaims.length, 1);
+    assert.strictEqual(cbClaims[0].service, 'gamepb.cardbookpb.CardBookService');
+    assert.strictEqual(PBQ.num(cbClaims[0].m, 1), 602);
+    assert.strictEqual(PBQ.num(cbClaims[0].m, 2), 1);
+    assert.strictEqual(summary.petTravelOps, 6);
+    assert.match(env.api.__internals.state.lastSummary, /宠物出游6/);
+});
+
+test('PetTravel: auto-buys GOLD-only food when bag empty, strictly skips diamond/coupon/unknown-currency food, and skips dispatch while traveling or guarding-only', async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    // 1) Bag empty -> buys gold food 12 (price_id=1001), ignores cheaper diamond food 10 (1004) & coupon food 11 (1002) & unknown 13
+    const envBuy = scenario({
+        GetTravelInfo: () => new W().msg(1, new W()
+            .msg(2, new W())
+            .msg(8, new W().int(1, 10).int(3, 5).bool(5, true).int(6, 7010).int(7, 1))   // diamond -> skip
+            .msg(8, new W().int(1, 11).int(3, 10).bool(5, true).int(6, 7011).int(7, 1))  // coupon -> skip
+            .msg(8, new W().int(1, 12).int(3, 300).bool(5, true).int(6, 7012).int(7, 1)) // GOLD -> BUY!
+            .msg(8, new W().int(1, 13).int(3, 1).bool(5, true).int(6, 7013).int(7, 1))   // unknown currency -> skip
+            .msg(8, new W().int(1, 14).int(3, 100).bool(5, false).int(6, 7014).int(7, 1)) // locked -> skip
+        ).finish(),
+        GetDogInfo: () => new W().msg(1, new W().int(1, 301).bool(6, true).bool(7, true)).int(2, 0).finish(),
+        BuyGoods: () => new W().msg(1, new W().msg(2, new W()).msg(7, buildItem(7012, 1))).finish(),
+        PlaceItem: () => EMPTY,
+        GetCardBook: () => EMPTY
+    }, { farm: { ...FARM_OFF, petTravel: true } });
+
+    exposeTables(envBuy, {
+        TravelFood: { configs: [{ food_id: 7010 }, { food_id: 7011 }, { food_id: 7012 }, { food_id: 7013 }, { food_id: 7014 }] },
+        Goods: {
+            configs: [
+                { id: 10, price_id: 1004 },
+                { id: 11, price_id: 1002 },
+                { id: 12, price_id: 1001 },
+                { id: 14, price_id: 1001 }
+            ]
+        }
+    });
+
+    await envBuy.run();
+    const buys = findCalls(envBuy.calls, 'BuyGoods');
+    assert.strictEqual(buys.length, 1);
+    assert.strictEqual(buys[0].service, 'gamepb.travelpb.TravelService');
+    assert.strictEqual(PBQ.num(buys[0].m, 1), 12);
+    assert.strictEqual(PBQ.num(buys[0].m, 2), 1);
+    const [place] = findCalls(envBuy.calls, 'PlaceItem');
+    assert.strictEqual(PBQ.num(place.m, 3), 301);
+    assert.strictEqual(PBQ.num(PBQ.subs(place.m, 1)[0], 1), 7012);
+
+    // 2) Dog already traveling (phase=2) -> must NOT call GetDogInfo / BuyGoods / PlaceItem
+    const envBusy = scenario({
+        GetTravelInfo: () => new W().msg(1, new W()
+            .msg(2, new W().msg(2, new W().int(1, 301).int(2, 2)).int(6, nowSec + 1800))
+        ).finish(),
+        GetCardBook: () => EMPTY
+    }, { farm: { ...FARM_OFF, petTravel: true } });
+    await envBusy.run();
+    assert.strictEqual(findCalls(envBusy.calls, 'GetDogInfo').length, 0);
+    assert.strictEqual(findCalls(envBusy.calls, 'PlaceItem').length, 0);
+
+    // 3) Only guarding dog exists -> must NOT withdraw guarding dog or dispatch
+    const envGuard = scenario({
+        GetTravelInfo: () => new W().msg(1, new W().msg(2, new W()).msg(7, buildItem(7012, 1))).finish(),
+        GetDogInfo: () => new W().msg(1, new W().int(1, 301).bool(6, true).bool(7, true)).int(2, 301).finish(),
+        GetCardBook: () => EMPTY
+    }, { farm: { ...FARM_OFF, petTravel: true } });
+    exposeTables(envGuard, { TravelFood: { configs: [{ food_id: 7012 }] } });
+    await envGuard.run();
+    assert.strictEqual(findCalls(envGuard.calls, 'PlaceItem').length, 0);
+    assert.strictEqual(findCalls(envGuard.calls, 'WithdrawDog').length, 0);
+});
+
+test('Fruit Sell Dec-29: aggregates duplicate harvested IDs, resolves real Bag uid, skips locked and non-sellable drops', async () => {
+    const env = scenario({
+        AllLands: () => new W().msg(1, buildLand(1, true, buildPlant(6, 0, [], []))).finish(),
+        Harvest: () => new W()
+            .msg(2, buildItem(40172, 1000))
+            .msg(2, buildItem(40172, 1000))
+            .msg(2, buildItem(40172, 16000))
+            .msg(2, buildItem(1001, 500))  // gold currency -> skip
+            .msg(2, buildItem(20101, 2))   // seed (type=5) -> skip
+            .msg(2, buildItem(99999, 1))   // unknown event token -> skip
+            .msg(2, buildItem(40180, 10))  // locked in bag -> skip
+            .finish(),
+        Bag: () => new W().msg(1, new W()
+            .msg(1, new W().int(1, 40172).int(2, 20000).int(6, 77001).bool(9, false))
+            .msg(1, new W().int(1, 40180).int(2, 10).int(6, 77002).bool(9, true))
+        ).finish(),
+        Sell: () => new W().msg(1, buildItem(40172, 18000)).msg(2, buildItem(1001, 90000)).finish()
+    }, { farm: { ...FARM_OFF, harvest: true, sell: true } });
+
+    exposeTables(env, {
+        ItemInfo: {
+            configs: [
+                { id: 40172, type: 6, price: 5 },
+                { id: 40180, type: 6, price: 5 },
+                { id: 1001, type: 1, price: 0 },
+                { id: 20101, type: 5, price: 10 }
+            ]
+        }
+    });
+
+    const summary = await env.run();
+    const [sell] = findCalls(env.calls, 'Sell');
+    assert.ok(sell, 'should call ItemService.Sell');
+    const items = PBQ.subs(sell.m, 1);
+    assert.strictEqual(items.length, 1, 'duplicate 40172 entries must be aggregated into 1 item');
+    assert.strictEqual(PBQ.num(items[0], 1), 40172);
+    assert.strictEqual(PBQ.num(items[0], 2), 18000);
+    assert.strictEqual(PBQ.num(items[0], 6), 77001, 'must include real Bag uid (field 6)');
+    assert.strictEqual(summary.sold, 1);
 });
 
 (async () => {

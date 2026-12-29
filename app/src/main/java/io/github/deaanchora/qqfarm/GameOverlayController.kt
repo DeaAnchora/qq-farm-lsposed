@@ -102,6 +102,7 @@ class GameOverlayController(private val activity: Activity) {
     private lateinit var swFarmHarvest: ToggleRow
     private lateinit var swFarmCare: ToggleRow
     private lateinit var swFarmTask: ToggleRow
+    private lateinit var swPetTravel: ToggleRow
     private lateinit var swRanch: ToggleRow
     private lateinit var swRanchTask: ToggleRow
     private lateinit var swRareShop: ToggleRow
@@ -432,6 +433,9 @@ class GameOverlayController(private val activity: Activity) {
         swFarmTask = addSwitch("农场每日任务与宝箱") { checked ->
             val c = GameHooks.currentConfig(); c.farmDailyTask = checked; GameHooks.saveAndPush(c)
         }
+        swPetTravel = addSwitch("宠物自动出游") { checked ->
+            val c = GameHooks.currentConfig(); c.farmPetTravel = checked; GameHooks.saveAndPush(c)
+        }
 
         addQuickGroup("牧场打理")
         swRanch = addSwitch("收获 / 补养 / 添草 / 自动清扫") { checked ->
@@ -728,6 +732,7 @@ class GameOverlayController(private val activity: Activity) {
         swFarmHarvest.setCheckedSilently(c.harvest && c.plant && c.removeDead)
         swFarmCare.setCheckedSilently(c.care)
         swFarmTask.setCheckedSilently(c.farmDailyTask)
+        swPetTravel.setCheckedSilently(c.farmPetTravel)
         swRanch.setCheckedSilently(c.ranchHarvest || c.ranchPlace || c.ranchFeed || c.ranchCleanStroke)
         swRanchTask.setCheckedSilently(c.ranchDailyTask)
         swRareShop.setCheckedSilently(c.rareShop)

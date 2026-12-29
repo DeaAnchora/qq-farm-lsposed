@@ -142,6 +142,13 @@
                     android:id="@+id/swFarmTask"
                     style="@style/RowSwitch"
                     android:text="自动领取农场每日任务与活跃度宝箱" />
+                <View style="@style/PorcelainDivider" />
+                <Switch
+                    android:id="@+id/swPetTravel"
+                    style="@style/RowSwitch"
+                    android:checked="true"
+                    android:text="@string/farm_pet_travel" />
+                <TextView style="@style/PorcelainHint" android:text="@string/farm_pet_travel_hint" />
             </LinearLayout>
 
             <LinearLayout style="@style/PorcelainCard">

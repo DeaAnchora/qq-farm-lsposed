@@ -125,6 +125,8 @@
         <item>锁屏时跳过</item>
         <item>始终尝试拉起</item>
     </string-array>
+    <string name="farm_pet_travel">宠物自动出游</string>
+    <string name="farm_pet_travel_hint">自动领初始行囊、归来结算与信件，派空闲狗狗出游（缺食物时仅用金币购买，不动看家狗），并领取卡册进度奖励。</string>
     <string name="ranch_clean">自动清扫牧场</string>
     <string name="scope_note">默认仅操作自家农牧场；开启好友收取后将按随机延迟收取可偷好友的作物与产物，请自行评估风控风险。</string>
     <string name="rare_shop">每日购买稀有商店</string>

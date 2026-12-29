@@ -15,7 +15,12 @@ internal data class ActivityEntry(
     val noAuto: Boolean = false
 ) {
     fun summary(): String {
-        val sceneName = if (scene == 1) "农场" else "牧场"
+        val sceneName = when (scene) {
+            1 -> "农场"
+            2 -> "牧场"
+            3 -> "餐厅"
+            else -> "场景$scene"
+        }
         val status = when {
             supported -> "已自动适配"
             noAuto -> "无需自动"
@@ -53,7 +58,7 @@ internal object ActivityMonitor {
             val item = data.optJSONObject(i) ?: continue
             val id = item.optString("id").toLongOrNull()?.takeIf { it > 0 } ?: continue
             val scene = item.optInt("scene")
-            if (scene !in 1..2) continue
+            if (scene !in 1..3) continue
             val name = (item.opt("name") as? String)?.take(80)?.replace(Regex("[\\p{Cntrl}]+"), " ")?.trim()
             if (name.isNullOrEmpty()) continue
             add(

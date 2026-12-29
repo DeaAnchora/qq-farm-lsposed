@@ -19,7 +19,7 @@
     if (!G) { return; }
     if (G.__qqFarmAuto && G.__qqFarmAuto.__installed____) { return; }
 
-    var BOT_VERSION = '1.1.2';
+    var BOT_VERSION = '1.1.3';
     var BRIDGE_TAG = '[QQFARM_BRIDGE]';
 
     // ---------------------------------------------------------------------
@@ -473,6 +473,7 @@
                 var inner = new PB.Writer();
                 inner.int(1, items[i].id);
                 inner.int(2, items[i].count);
+                if (items[i].uid > 0) { inner.int(6, items[i].uid); }
                 w.message(1, inner);
             }
             return w.finish();
@@ -579,7 +580,7 @@
     // 3. 回包解码器
     // ---------------------------------------------------------------------
     function decodeItem(m) {
-        return { id: PB.int(m, 1), count: PB.int(m, 2) };
+        return { id: PB.int(m, 1), count: PB.int(m, 2), uid: PB.int(m, 6), isLocked: PB.bool(m, 9) };
     }
     function decodeItems(m, field) {
         var arr = PB.list(m, field), out = [];
@@ -978,6 +979,7 @@
         animalConfigHelper: null,
         mcConfigEnumDef: null,
         pastureWorld: null,
+        dogManager: null,
         plantIndex: null,
         plantSingleMode: false,
         lastShareClaimDay: '',
@@ -1005,6 +1007,7 @@
     var MOD_MC_ANIMAL_CONFIG = 'chunks:///_virtual/MCAnimalConfigHelper.ts';
     var MOD_MC_CONFIG_ENUM = 'chunks:///_virtual/mcConfigEnumDef.ts';
     var MOD_PASTURE_WORLD = 'chunks:///_virtual/PastureWorld.ts';
+    var MOD_DOG_MANAGER = 'chunks:///_virtual/DogManager.ts';
 
     function gidFromSelfModel(owner) {
         var model = owner && owner.selfModel;
@@ -1073,6 +1076,8 @@
             state.grassMachineSyncHelper = ns.GrassMachineSyncHelper;
         } else if (id === MOD_PASTURE_WORLD && (ns.PastureWorld || ns.default)) {
             state.pastureWorld = ns.PastureWorld || ns.default;
+        } else if (id === MOD_DOG_MANAGER && (ns.DogManager || ns.default)) {
+            state.dogManager = ns.DogManager || ns.default;
         } else if (id === MOD_NETCONTROL && ns.NetControl) {
             patchNetControlClass(ns.NetControl);
         } else if (id === MOD_NETNODE && ns.NetNode) {
@@ -1500,7 +1505,7 @@
         notifyOnHarvest: true,
         autoRefreshUi: true,
         jitterPct: 20,
-        farm: { harvest: true, removeDead: true, care: true, plant: true, sell: false, dailyTask: true },
+        farm: { harvest: true, removeDead: true, care: true, plant: true, sell: false, dailyTask: true, petTravel: true },
         ranch: { enabled: true, harvest: true, place: true, feed: true, cleanStroke: true, dailyTask: true },
         activityMonitor: false,
         welfare: { mallDailyFree: true, dailyShare: true, mysteryShop: true, rareShop: true, autoActivity: true, claimMail: true },
@@ -1737,7 +1742,10 @@
         friend: 'gamepb.friendpb.FriendService',
         visit: 'gamepb.visitpb.VisitService',
         mysteryShop: 'gamepb.mysteryshoppb.MysteryShopService',
-        activity: 'gamepb.activitypb.ActivityService'
+        activity: 'gamepb.activitypb.ActivityService',
+        travel: 'gamepb.travelpb.TravelService',
+        dog: 'gamepb.dogpb.DogService',
+        cardBook: 'gamepb.cardbookpb.CardBookService'
     };
 
     function newRoundChanges() {
@@ -1779,6 +1787,7 @@
 
     var SCENE_OLD_FARM = 1;
     var SCENE_BIG_FARM = 2;
+    var SCENE_RESTAURANT = 3;
     var SHOP_TYPE_SEED = 2;
     var SHOP_TYPE_CUB = 5;
     var SHOP_TYPE_RARE_SEED = 8;
@@ -1788,9 +1797,9 @@
     var DAY_SHARE_ID = 1;
     var SHARE_CHANNEL_PRIVATE = 1;
     var SHARE_TASK_RE = /分享|转发|晒/;
-    var SUPPORTED_ACTIVITY_BODY_TAGS = [102, 103, 105, 109, 110, 112, 116, 119, 120, 122, 123, 124, 125, 126, 130, 131];
+    var SUPPORTED_ACTIVITY_BODY_TAGS = [102, 103, 105, 109, 110, 112, 116, 119, 120, 122, 123, 124, 125, 126, 130, 131, 134];
     var NO_AUTO_ACTIVITY_BODY_TAGS = [100, 101, 104, 106, 113, 114, 117, 118, 128, 129, 132, 133];
-    var SUPPORTED_ACTIVITY_TYPES = [3, 4, 8, 11, 13, 15, 19, 21, 23, 24, 25, 26, 28, 29, 30, 34];
+    var SUPPORTED_ACTIVITY_TYPES = [3, 4, 8, 11, 13, 15, 19, 21, 23, 24, 25, 26, 28, 29, 30, 34, 37];
     var NO_AUTO_ACTIVITY_TYPES = [2, 5, 6, 7, 9, 16, 17, 20, 32, 33, 35, 36];
     var ACTIVITY_BODY_NAMES = {
         100: 'empty',
@@ -1820,7 +1829,8 @@
         130: 'maple_market',
         131: 'invite_gift',
         132: 'gift_shop',
-        133: 'wish'
+        133: 'wish',
+        134: 'report'
     };
     var TASK_TYPE_FARM_DAILY = 2;
     var TASK_TYPE_RANCH_DAILY = 5;
@@ -1923,11 +1933,8 @@
             if (plantedIds.length) { refreshNeeded = true; }
         }
 
-        if (cfg.farm.sell && harvestItems.length && harvestItems[0].id) {
-            var sellItems = [];
-            for (var s = 0; s < harvestItems.length; s++) {
-                if (harvestItems[s].id && harvestItems[s].count > 0) { sellItems.push({ id: harvestItems[s].id, count: harvestItems[s].count }); }
-            }
+        if (cfg.farm.sell && harvestItems.length) {
+            var sellItems = yield* prepareHarvestSellItems(harvestItems);
             if (sellItems.length) {
                 var sr = yield act('出售本次收获果实 x' + sellItems.length, SVC.item, 'Sell', ENC.sell(sellItems), DEC.sell);
                 if (sr.ok) { summary.sold += sellItems.length; }
@@ -1937,6 +1944,94 @@
             var latest = yield act('读取铲除或补种后农田状态', SVC.plant, 'AllLands', ENC.allLands(0), DEC.allLands);
             if (latest.ok && latest.data && latest.data.lands.length) { state.latestLands = latest.data.lands; }
         }
+    }
+
+    function isSellableHarvestItem(itemId, itemTable, hasItemTable) {
+        if (!(itemId > 0)) { return false; }
+        if (!hasItemTable) { return true; }
+        if (itemId === CURRENCY_GOLD || itemId === CURRENCY_COUPON || itemId === CURRENCY_DIAMOND) { return false; }
+        var cfg = getTableRow(itemTable, itemId);
+        if (!cfg) { return false; }
+        var type = Number(cfg.type || 0);
+        if (type === 5 || type === 7) { return false; } // Seed / Fertilizer
+        if (type === 6) { return true; } // FruitType
+        var hasPrice = Number(cfg.price || 0) > 0;
+        var hasSells = (typeof cfg.sells === 'string' && cfg.sells.trim() !== '') ||
+            (typeof cfg.cond_sells === 'string' && cfg.cond_sells.trim() !== '');
+        return hasPrice || hasSells;
+    }
+
+    function* prepareHarvestSellItems(harvestItems) {
+        var itemTable = getTable('ItemInfo');
+        var hasItemTable = getAllTableRows(itemTable).length > 0;
+        var byUid = Object.create(null);
+        var byIdNeed = Object.create(null);
+        var uidOrder = [];
+        var idOrder = [];
+        for (var i = 0; i < harvestItems.length; i++) {
+            var h = harvestItems[i];
+            if (!h || !(h.id > 0) || !(h.count > 0) || h.isLocked) { continue; }
+            if (!isSellableHarvestItem(h.id, itemTable, hasItemTable)) { continue; }
+            if (h.uid > 0) {
+                var uk = h.uid + ':' + h.id;
+                if (!byUid[uk]) {
+                    byUid[uk] = { id: h.id, uid: h.uid, count: 0 };
+                    uidOrder.push(uk);
+                }
+                byUid[uk].count += h.count;
+            } else {
+                if (!byIdNeed[h.id]) { idOrder.push(h.id); }
+                byIdNeed[h.id] = (byIdNeed[h.id] || 0) + h.count;
+            }
+        }
+
+        var result = [];
+        var seenKey = Object.create(null);
+        function pushUnique(entry) {
+            if (!entry || !(entry.id > 0) || !(entry.count > 0)) { return; }
+            var key = (entry.uid > 0 ? ('u:' + entry.uid + ':') : 'i:') + entry.id;
+            if (seenKey[key]) {
+                seenKey[key].count += entry.count;
+                return;
+            }
+            var copy = { id: entry.id, count: entry.count };
+            if (entry.uid > 0) { copy.uid = entry.uid; }
+            seenKey[key] = copy;
+            result.push(copy);
+        }
+
+        for (var u = 0; u < uidOrder.length; u++) { pushUnique(byUid[uidOrder[u]]); }
+
+        if (idOrder.length) {
+            var bagStacksById = Object.create(null);
+            var bagReply = yield* optionalCall(SVC.item, 'Bag', new PB.Writer());
+            var bagSub = bagReply && PB.sub(bagReply, 1);
+            if (bagSub) {
+                var bagItems = decodeItems(bagSub, 1);
+                for (var bi = 0; bi < bagItems.length; bi++) {
+                    var b = bagItems[bi];
+                    if (!(b.id > 0) || !(b.count > 0)) { continue; }
+                    (bagStacksById[b.id] || (bagStacksById[b.id] = [])).push(b);
+                }
+            }
+            for (var k = 0; k < idOrder.length; k++) {
+                var itemId = idOrder[k];
+                var need = byIdNeed[itemId];
+                var stacks = bagStacksById[itemId];
+                if (stacks && stacks.length) {
+                    for (var si = 0; si < stacks.length && need > 0; si++) {
+                        var st = stacks[si];
+                        if (st.isLocked || !(st.count > 0)) { continue; }
+                        var take = Math.min(need, st.count);
+                        pushUnique({ id: itemId, uid: st.uid > 0 ? st.uid : 0, count: take });
+                        need -= take;
+                    }
+                } else if (!hasItemTable || !bagSub) {
+                    pushUnique({ id: itemId, uid: 0, count: need });
+                }
+            }
+        }
+        return result;
     }
 
     function getConfigFactory() {
@@ -2619,7 +2714,7 @@
                     continue;
                 }
                 var fmAdd = yield act('草料机添草 x' + (cfg.addFeedCount || 10), SVC.feedMachine, 'AddFeed',
-                    ENC.addFeed(fmInstId, cfg.addFeedCount || 10, false, hostGid || 0), DEC.addFeed);
+                    ENC.addFeed(fmInstId, cfg.addFeedCount || 10, false, 0), DEC.addFeed);
                 if (fmAdd.ok) {
                     if (state.roundChanges) { addUniqueId(state.roundChanges.feedMachineIds, fmInstId); }
                     summary.ranchGrass += (cfg.addFeedCount || 10);
@@ -2646,7 +2741,7 @@
                 continue;
             }
             var add = yield act('草料机添草 x' + (cfg.addFeedCount || 10), SVC.feedMachine, 'AddFeed',
-                ENC.addFeed(instId, cfg.addFeedCount || 10, false, hostGid || 0), DEC.addFeed);
+                ENC.addFeed(instId, cfg.addFeedCount || 10, false, 0), DEC.addFeed);
             if (add.ok) {
                 if (state.roundChanges) { addUniqueId(state.roundChanges.feedMachineIds, instId); }
                 summary.ranchGrass += (cfg.addFeedCount || 10);
@@ -2986,16 +3081,46 @@
             if (item.head.hasRedDot) {
                 yield* operateActivity(actId, 21, 119, null, summary, name, bodyTag);
             }
-        } else if (bodyTag === 122) { // growth_fund
+        } else if (bodyTag === 122) { // growth_fund (flat tiers + grouped tracks; NEVER unlock/buy_exp/buy_offer)
             var unlocked = PB.bool(body, 1);
+            var claimedTierIds = Object.create(null);
             var gfTiers = PB.list(body, 3);
             for (var gfi = 0; gfi < gfTiers.length && !state.tripped; gfi++) {
                 var gft = gfTiers[gfi];
-                if (PB.int(gft, 4) !== 2) { continue; }
-                var freeAvail = !PB.bool(gft, 6) && PB.list(gft, 5).length > 0;
-                var paidAvail = unlocked && !PB.bool(gft, 7) && PB.list(gft, 3).length > 0;
-                if (freeAvail || paidAvail) {
-                    yield* operateActivity(actId, 76, 200, new PB.Writer().int(1, PB.int(gft, 1)), summary, name, bodyTag);
+                var gfTierId = PB.int(gft, 1);
+                if (!(gfTierId > 0) || claimedTierIds[gfTierId]) { continue; }
+                var gfConds = PB.list(gft, 2);
+                var gfState = PB.int(gft, 4);
+                var isReached = PB.bool(gft, 9) || PB.bool(gft, 10) ||
+                    (gfConds.length > 0
+                        ? gfConds.every(function (c) { return PB.bool(c, 4); })
+                        : (gfState === 2 || gfState === 3));
+                var freeAvail = isReached && PB.list(gft, 5).length > 0 && !PB.bool(gft, 6);
+                var paidAvail = unlocked && isReached && PB.list(gft, 3).length > 0 && !PB.bool(gft, 7);
+                if (freeAvail || paidAvail || PB.bool(gft, 10)) {
+                    claimedTierIds[gfTierId] = true;
+                    yield* operateActivity(actId, 76, 200, new PB.Writer().int(1, gfTierId), summary, name, bodyTag);
+                }
+            }
+            var gfGroups = PB.list(body, 10);
+            for (var ggi = 0; ggi < gfGroups.length && !state.tripped; ggi++) {
+                var gg = gfGroups[ggi];
+                var gGroupId = PB.int(gg, 1);
+                var gUnlocked = PB.bool(gg, 2);
+                var isActive = (gGroupId === 1 || gUnlocked);
+                if (!isActive) { continue; }
+                var gTiers = PB.list(gg, 3);
+                for (var gti = 0; gti < gTiers.length && !state.tripped; gti++) {
+                    var gt = gTiers[gti];
+                    var gtId = PB.int(gt, 1);
+                    if (!(gtId > 0) || claimedTierIds[gtId]) { continue; }
+                    var gtReached = PB.bool(gt, 9) || PB.bool(gt, 10);
+                    var gtPaidAvail = PB.list(gt, 3).length > 0 && !PB.bool(gt, 7);
+                    var gtFreeAvail = PB.list(gt, 5).length > 0 && !PB.bool(gt, 6);
+                    if ((gtReached && (gtPaidAvail || gtFreeAvail)) || PB.bool(gt, 10)) {
+                        claimedTierIds[gtId] = true;
+                        yield* operateActivity(actId, 76, 200, new PB.Writer().int(1, gtId), summary, name, bodyTag);
+                    }
                 }
             }
         } else if (bodyTag === 120) { // share_reward
@@ -3047,8 +3172,35 @@
             }
         } else if (bodyTag === 131) { // invite_gift
             var giftTiers = PB.list(body, 2);
-            if (giftTiers.some(function (t) { return PB.int(t, 4) === 2; })) {
-                yield* operateActivity(actId, 110, 210, null, summary, name, bodyTag);
+            var claimableTierIds = [];
+            for (var igi = 0; igi < giftTiers.length; igi++) {
+                var gtItem = giftTiers[igi];
+                var gtTierId = PB.int(gtItem, 1);
+                if (PB.int(gtItem, 4) === 2 && gtTierId > 0) {
+                    addUniqueId(claimableTierIds, gtTierId);
+                }
+            }
+            if (claimableTierIds.length) {
+                yield* operateActivity(actId, 110, 210, new PB.Writer().packedIntList(1, claimableTierIds), summary, name, bodyTag);
+            }
+            var myInviteeType = PB.int(body, 4);
+            if (!state.tripped && myInviteeType > 0) {
+                var giftConds = PB.list(body, 3);
+                var canClaimSelf = giftConds.some(function (c) {
+                    return PB.int(c, 1) === myInviteeType && !PB.bool(c, 6) && PB.list(c, 3).length > 0;
+                });
+                if (canClaimSelf) {
+                    yield* operateActivity(actId, 112, 212, new PB.Writer(), summary, name + '·福利礼', bodyTag);
+                }
+            }
+        } else if (bodyTag === 134) { // report (AnnualReport)
+            var reportRewards = PB.list(body, 3);
+            for (var rri = 0; rri < reportRewards.length && !state.tripped; rri++) {
+                var rrw = reportRewards[rri];
+                var rrwId = PB.int(rrw, 1);
+                if (rrwId > 0 && !PB.bool(rrw, 3)) {
+                    yield* operateActivity(actId, 124, 237, new PB.Writer().int(1, rrwId), summary, name + '·年度报告', bodyTag);
+                }
             }
         }
     }
@@ -3075,8 +3227,9 @@
             }
         }
 
-        for (var si = 0; si < 2 && !state.tripped; si++) {
-            var sceneId = si === 0 ? SCENE_OLD_FARM : SCENE_BIG_FARM;
+        var ACTIVITY_SCENES = [SCENE_OLD_FARM, SCENE_BIG_FARM, SCENE_RESTAURANT];
+        for (var si = 0; si < ACTIVITY_SCENES.length && !state.tripped; si++) {
+            var sceneId = ACTIVITY_SCENES[si];
             var reply = yield* optionalCall(SVC.activity, 'List', new PB.Writer().int(1, sceneId));
             if (!reply) { continue; }
             var rawGroups = PB.list(reply, 1);
@@ -3108,7 +3261,12 @@
                 var groupHead = decodeActivityHead(PB.sub(rawGroup, 1));
                 if (!groupHead) { continue; }
                 var rawChildren = PB.list(rawGroup, 2);
-                if (!rawChildren.length && isActivityActive(groupHead, nowMs, false) && getGroupCount < 6) {
+                var children = rawChildren.map(decodeActivityChild);
+                var needGroupFetch = !children.length || children.some(function (ch) {
+                    return ch && ch.head && isActivityActive(ch.head, nowMs, false) && !ch.body &&
+                        ch.head.type !== 1 && ch.head.type !== 5;
+                });
+                if (needGroupFetch && isActivityActive(groupHead, nowMs, false) && getGroupCount < 24) {
                     var targetGroupId = groupHead.groupId || groupHead.id;
                     if (targetGroupId > 0 && !fetchedGroupIds[String(targetGroupId)]) {
                         fetchedGroupIds[String(targetGroupId)] = true;
@@ -3116,11 +3274,13 @@
                         var groupReply = yield* optionalCall(SVC.activity, 'GetGroup', new PB.Writer().int(1, targetGroupId));
                         var fetchedGroup = groupReply && PB.sub(groupReply, 1);
                         if (fetchedGroup) {
-                            rawChildren = PB.list(fetchedGroup, 2);
+                            var fetchedChildren = PB.list(fetchedGroup, 2);
+                            if (fetchedChildren.length) {
+                                children = fetchedChildren.map(decodeActivityChild);
+                            }
                         }
                     }
                 }
-                var children = rawChildren.map(decodeActivityChild);
                 groups.push({ head: groupHead, children: children });
                 markGroupKnown(groupHead, children);
                 recordActiveChildren(groupHead, children);
@@ -3136,7 +3296,7 @@
                     summaryCandidates.push(sa);
                 }
             }
-            for (var sci = 0; sci < summaryCandidates.length && getGroupCount < 6 && !state.tripped; sci++) {
+            for (var sci = 0; sci < summaryCandidates.length && getGroupCount < 24 && !state.tripped; sci++) {
                 var sumItem = summaryCandidates[sci];
                 var targetId = sumItem.groupId > 0 ? sumItem.groupId : sumItem.id;
                 if (!(targetId > 0)) { continue; }
@@ -3228,6 +3388,324 @@
         if (count > 0) {
             summary[key] += count;
             state.roundChanges.bagChanged = true;
+        }
+    }
+
+    function parseIntMap(msg, field) {
+        var out = Object.create(null);
+        var entries = PB.list(msg, field);
+        for (var i = 0; i < entries.length; i++) {
+            var k = PB.int(entries[i], 1);
+            if (k > 0) { out[k] = PB.int(entries[i], 2); }
+        }
+        return out;
+    }
+
+    function parseTravelDogsState(tsMsg) {
+        if (!tsMsg) { return { fatigue: Object.create(null), phase: Object.create(null), travelEndSec: 0 }; }
+        return {
+            fatigue: parseIntMap(tsMsg, 1),
+            phase: parseIntMap(tsMsg, 2),
+            travelEndSec: PB.int(tsMsg, 6)
+        };
+    }
+
+    function hasPendingTravelSettle(travelSummary, dogsState) {
+        var pending = PB.sub(travelSummary, 5);
+        if (pending && (PB.list(pending, 4).length > 0 || PB.intList(pending, 3).length > 0 ||
+            PB.intList(pending, 6).length > 0 || PB.intList(pending, 7).length > 0)) {
+            return true;
+        }
+        var phaseKeys = Object.keys(dogsState.phase);
+        for (var i = 0; i < phaseKeys.length; i++) {
+            if (dogsState.phase[phaseKeys[i]] === 3) { return true; }
+        }
+        return false;
+    }
+
+    function decodeTravelGoods(travelSummary, nowMs) {
+        return PB.list(travelSummary, 8).map(function (g) {
+            var price = PB.int(g, 3);
+            var discountPrice = PB.int(g, 11);
+            var discountStart = toEpochMs(PB.int(g, 12));
+            var discountEnd = toEpochMs(PB.int(g, 13));
+            if (discountPrice > 0 && discountStart > 0 && discountEnd > 0 &&
+                nowMs >= discountStart && nowMs <= discountEnd) {
+                price = discountPrice;
+            }
+            return {
+                goodsId: PB.int(g, 1),
+                boughtNum: PB.int(g, 2),
+                price: price,
+                limitCount: PB.int(g, 4),
+                unlocked: PB.bool(g, 5),
+                itemId: PB.int(g, 6),
+                itemCount: PB.int(g, 7)
+            };
+        });
+    }
+
+    function* claimCardBookProgressRewards(summary) {
+        var cfg = state.cfg;
+        var cbReply = yield* optionalCall(SVC.cardBook, 'GetCardBook', new PB.Writer().int(1, 1));
+        if (!cbReply) { return; }
+        var ownedCards = Object.create(null);
+        PB.list(cbReply, 1).forEach(function (c) {
+            var cid = PB.int(c, 1), cnt = PB.int(c, 2);
+            if (cid > 0 && cnt > 0) { ownedCards[cid] = cnt; }
+        });
+        var claimedRewards = Object.create(null);
+        PB.list(cbReply, 2).forEach(function (b) {
+            PB.intList(b, 2).forEach(function (rid) {
+                if (rid > 0) { claimedRewards[rid] = true; }
+            });
+        });
+
+        var cardRows = getAllTableRows(getTable('Card'));
+        var rewardRows = getAllTableRows(getTable('BookProgressReward'));
+        if (!cardRows.length || !rewardRows.length) { return; }
+
+        var bookOwnedCount = Object.create(null);
+        var seenCardByBook = Object.create(null);
+        for (var ci = 0; ci < cardRows.length; ci++) {
+            var card = cardRows[ci];
+            var cardId = Number(card && card.id) || 0;
+            var bookId = Number(card && card.book_id) || 0;
+            if (!(cardId > 0) || !(bookId > 0) || !(ownedCards[cardId] > 0)) { continue; }
+            var key = bookId + ':' + cardId;
+            if (!seenCardByBook[key]) {
+                seenCardByBook[key] = true;
+                bookOwnedCount[bookId] = (bookOwnedCount[bookId] || 0) + 1;
+            }
+        }
+
+        var sortedRewards = rewardRows.slice().sort(function (a, b) {
+            return (Number(a && a.required_unique_card_count) || 0) - (Number(b && b.required_unique_card_count) || 0) ||
+                (Number(a && a.id) || 0) - (Number(b && b.id) || 0);
+        });
+        for (var ri = 0; ri < sortedRewards.length && !state.tripped && state.cfg.farm.petTravel; ri++) {
+            var rw = sortedRewards[ri];
+            var rwId = Number(rw && rw.id) || 0;
+            var rwBookId = Number(rw && rw.book_id) || 0;
+            var reqCount = Number(rw && rw.required_unique_card_count) || 0;
+            if (!(rwId > 0) || !(rwBookId > 0) || !(reqCount > 0) || claimedRewards[rwId]) { continue; }
+            if ((bookOwnedCount[rwBookId] || 0) < reqCount) { continue; }
+            yield sleep(randInt(cfg.delayMin, cfg.delayMax));
+            if (state.tripped || !state.cfg.farm.petTravel) { return; }
+            var claimRes = yield* optionalCall(SVC.cardBook, 'ClaimBookProgressReward',
+                new PB.Writer().int(1, rwId).int(2, rwBookId));
+            if (claimRes) {
+                claimedRewards[rwId] = true;
+                var bookState = PB.sub(claimRes, 2);
+                if (bookState) {
+                    PB.intList(bookState, 2).forEach(function (rid) {
+                        if (rid > 0) { claimedRewards[rid] = true; }
+                    });
+                }
+                recordReward(summary, 'petTravelOps', 1);
+                log('宠物出游：已领取卡册进度奖励 book=' + rwBookId + ' reward=' + rwId);
+            }
+        }
+    }
+
+    function* petTravelCycle(summary) {
+        var cfg = state.cfg;
+        // Step A: GetTravelInfo
+        var infoReply = yield* optionalCall(SVC.travel, 'GetTravelInfo', new PB.Writer());
+        var travelSummary = infoReply && PB.sub(infoReply, 1);
+        if (!travelSummary) { return; }
+
+        // Step B: ClaimInitialItem
+        var initialItem = PB.sub(travelSummary, 10);
+        if (initialItem && PB.bool(initialItem, 1) && !state.tripped && state.cfg.farm.petTravel) {
+            yield sleep(randInt(cfg.delayMin, cfg.delayMax));
+            if (state.tripped || !state.cfg.farm.petTravel) { return; }
+            var initReply = yield* optionalCall(SVC.travel, 'ClaimInitialItem', new PB.Writer());
+            if (initReply) {
+                var nextSummary = PB.sub(initReply, 1);
+                if (nextSummary) { travelSummary = nextSummary; }
+                recordReward(summary, 'petTravelOps', 1);
+                log('宠物出游：已领取初始行囊礼包');
+            }
+        }
+
+        // Step C: ClaimSettle (归来结算)
+        var dogsState = parseTravelDogsState(PB.sub(travelSummary, 2));
+        if (hasPendingTravelSettle(travelSummary, dogsState) && !state.tripped && state.cfg.farm.petTravel) {
+            yield sleep(randInt(cfg.delayMin, cfg.delayMax));
+            if (state.tripped || !state.cfg.farm.petTravel) { return; }
+            var settleReply = yield* optionalCall(SVC.travel, 'ClaimSettle', new PB.Writer());
+            if (settleReply) {
+                var settledSummary = PB.sub(settleReply, 1);
+                if (settledSummary) {
+                    travelSummary = settledSummary;
+                    dogsState = parseTravelDogsState(PB.sub(travelSummary, 2));
+                }
+                recordReward(summary, 'petTravelOps', 1);
+                log('宠物出游：已领取归来结算奖励');
+            }
+        }
+
+        // Step D: ClaimLetter (领取旅行信件，单轮上限 10 封)
+        var letters = PB.list(travelSummary, 9);
+        var claimedLetters = 0;
+        for (var li = 0; li < letters.length && claimedLetters < 10 && !state.tripped && state.cfg.farm.petTravel; li++) {
+            var letterUid = PB.int(letters[li], 1);
+            if (!(letterUid > 0)) { continue; }
+            yield sleep(randInt(cfg.delayMin, cfg.delayMax));
+            if (state.tripped || !state.cfg.farm.petTravel) { return; }
+            var letterReply = yield* optionalCall(SVC.travel, 'ClaimLetter', new PB.Writer().int(1, letterUid));
+            if (letterReply) {
+                claimedLetters++;
+                recordReward(summary, 'petTravelOps', 1);
+                log('宠物出游：已领取旅行信件 uid=' + letterUid);
+            }
+        }
+
+        // Step E: Auto-Dispatch Travel (派空闲非看家狗出游)
+        if (!state.tripped && state.cfg.farm.petTravel) {
+            var nowMs = ts();
+            var nowSec = Math.floor(nowMs / 1000);
+            var activePhase = 0;
+            var phaseKeys = Object.keys(dogsState.phase);
+            for (var pi = 0; pi < phaseKeys.length; pi++) {
+                var ph = dogsState.phase[phaseKeys[pi]];
+                if (ph === 1 || ph === 2 || ph === 3) { activePhase = ph; break; }
+            }
+            if (activePhase > 0) {
+                if (activePhase === 2 && dogsState.travelEndSec > nowSec) {
+                    log('宠物出游：狗狗正在出游中，剩余约 ' + formatRemain((dogsState.travelEndSec - nowSec) * 1000));
+                } else {
+                    log('宠物出游：已有狗狗处于准备/出游/待结算状态（phase=' + activePhase + '），跳过派发');
+                }
+            } else {
+                var dogReply = yield* optionalCall(SVC.dog, 'GetDogInfo', new PB.Writer());
+                var currentDeployedDogId = dogReply ? PB.int(dogReply, 2) : 0;
+                var activatedDogIds = [];
+                if (dogReply) {
+                    PB.list(dogReply, 1).forEach(function (d) {
+                        var did = PB.int(d, 1);
+                        if (did > 0 && PB.bool(d, 7)) { addUniqueId(activatedDogIds, did); }
+                    });
+                }
+                if (!activatedDogIds.length && state.dogManager) {
+                    try {
+                        var dm = (typeof state.dogManager.getInstance === 'function' ? state.dogManager.getInstance() : null) ||
+                            state.dogManager.ins || state.dogManager;
+                        if (dm) {
+                            if (!currentDeployedDogId && Number(dm.currentDeployedDogId) > 0) {
+                                currentDeployedDogId = Number(dm.currentDeployedDogId);
+                            }
+                            var clientDogs = dm.clientDogList || [];
+                            for (var di = 0; di < clientDogs.length; di++) {
+                                var cd = clientDogs[di];
+                                var cdId = Number(cd && cd.id) || 0;
+                                if (cdId > 0 && Number(cd.status) > 0) { addUniqueId(activatedDogIds, cdId); }
+                            }
+                        }
+                    } catch (e) { }
+                }
+
+                var nonFatigued = activatedDogIds.filter(function (did) {
+                    return (dogsState.fatigue[did] || 0) <= nowSec;
+                });
+                // Verified in TravelBagUI.onStartTravel: sending a guarding dog requires WithdrawDog first.
+                // Never withdraw the user's guarding dog automatically; only dispatch idle non-guarding dogs.
+                var idleDogs = nonFatigued.filter(function (did) { return did !== currentDeployedDogId; });
+                var chosenDogId = idleDogs.length ? idleDogs[0] : 0;
+
+                if (!(chosenDogId > 0)) {
+                    if (!activatedDogIds.length) {
+                        log('宠物出游：暂无已激活狗狗，跳过派发');
+                    } else if (!nonFatigued.length) {
+                        log('宠物出游：所有狗狗均在休息疲劳中，跳过派发');
+                    } else {
+                        log('宠物出游：当前仅看家狗（id=' + currentDeployedDogId + '）空闲，不自动下阵看家狗');
+                    }
+                } else {
+                    var foodSet = Object.create(null);
+                    var toySet = Object.create(null);
+                    getAllTableRows(getTable('TravelFood')).forEach(function (r) {
+                        var fid = Number(r && (r.food_id || r.id)) || 0;
+                        if (fid > 0) { foodSet[fid] = true; }
+                    });
+                    getAllTableRows(getTable('TravelToy')).forEach(function (r) {
+                        var tid = Number(r && (r.toy_id || r.id)) || 0;
+                        if (tid > 0) { toySet[tid] = true; }
+                    });
+
+                    var goodsList = decodeTravelGoods(travelSummary, nowMs);
+                    var priceByItem = Object.create(null);
+                    for (var gi = 0; gi < goodsList.length; gi++) {
+                        var g = goodsList[gi];
+                        if (g.itemId > 0 && g.price > 0 && (!priceByItem[g.itemId] || g.price < priceByItem[g.itemId])) {
+                            priceByItem[g.itemId] = g.price;
+                        }
+                    }
+
+                    var bagItems = decodeItems(travelSummary, 7);
+                    var ownedFoods = bagItems.filter(function (it) { return it.id > 0 && it.count > 0 && foodSet[it.id]; });
+                    ownedFoods.sort(function (a, b) {
+                        var pa = priceByItem[a.id] || Infinity;
+                        var pb = priceByItem[b.id] || Infinity;
+                        return pa - pb || a.id - b.id;
+                    });
+                    var foodId = ownedFoods.length ? ownedFoods[0].id : 0;
+
+                    if (!(foodId > 0)) {
+                        var goodsTable = getTable('Goods');
+                        var goldFoods = goodsList.filter(function (g) {
+                            if (!(g.goodsId > 0) || !(g.itemId > 0) || !g.unlocked || !foodSet[g.itemId]) { return false; }
+                            if (g.limitCount > 0 && g.boughtNum >= g.limitCount) { return false; }
+                            var goodsCfg = getTableRow(goodsTable, g.goodsId);
+                            return !!(goodsCfg && Number(goodsCfg.price_id) === CURRENCY_GOLD);
+                        });
+                        goldFoods.sort(function (a, b) { return a.price - b.price || a.goodsId - b.goodsId; });
+                        if (goldFoods.length && !state.tripped && state.cfg.farm.petTravel) {
+                            var buyTarget = goldFoods[0];
+                            yield sleep(randInt(cfg.delayMin, cfg.delayMax));
+                            if (state.tripped || !state.cfg.farm.petTravel) { return; }
+                            var buyReply = yield* optionalCall(SVC.travel, 'BuyGoods',
+                                new PB.Writer().int(1, buyTarget.goodsId).int(2, 1));
+                            if (buyReply) {
+                                var postBuySummary = PB.sub(buyReply, 1);
+                                if (postBuySummary) { travelSummary = postBuySummary; }
+                                foodId = buyTarget.itemId;
+                                recordReward(summary, 'petTravelOps', 1);
+                                log('宠物出游：金币购买食物 goods=' + buyTarget.goodsId + ' item=' + foodId + ' 价格=' + buyTarget.price);
+                            }
+                        } else {
+                            log('宠物出游：行囊无食物且无可购买的金币食物，跳过派发');
+                        }
+                    }
+
+                    var latestBagItems = decodeItems(travelSummary, 7);
+                    var ownedToys = latestBagItems.filter(function (it) { return it.id > 0 && it.count > 0 && toySet[it.id]; });
+                    var toyId = ownedToys.length ? ownedToys[0].id : 0;
+
+                    if (foodId > 0 && !state.tripped && state.cfg.farm.petTravel) {
+                        var placeReq = new PB.Writer();
+                        placeReq.message(1, new PB.Writer().int(1, foodId).int(2, 1));
+                        if (toyId > 0) {
+                            placeReq.message(2, new PB.Writer().int(1, toyId).int(2, 1));
+                        }
+                        placeReq.int(3, chosenDogId);
+                        yield sleep(randInt(cfg.delayMin, cfg.delayMax));
+                        if (state.tripped || !state.cfg.farm.petTravel) { return; }
+                        var placeReply = yield* optionalCall(SVC.travel, 'PlaceItem', placeReq);
+                        if (placeReply) {
+                            recordReward(summary, 'petTravelOps', 1);
+                            log('宠物出游：已派狗狗 ' + chosenDogId + ' 出游（食物 ' + foodId +
+                                (toyId > 0 ? '，玩具 ' + toyId : '') + '）');
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step F: CardBook progress rewards
+        if (!state.tripped && state.cfg.farm.petTravel) {
+            yield* claimCardBookProgressRewards(summary);
         }
     }
 
@@ -3545,7 +4023,7 @@
             startedAt: ts(),
             durationMs: 0,
             lands: 0, harvested: 0, removed: 0, watered: 0, weeded: 0, insect: 0, planted: 0, sold: 0,
-            farmTasks: 0, activeChests: 0, mallFree: 0, shareClaimed: 0, mysteryBought: 0, rareShopBought: 0, activityClaimed: 0,
+            farmTasks: 0, activeChests: 0, petTravelOps: 0, mallFree: 0, shareClaimed: 0, mysteryBought: 0, rareShopBought: 0, activityClaimed: 0,
             ranchRanches: 0, ranchAnimals: 0, ranchHarvested: 0, ranchProduced: 0, ranchPlaced: 0, ranchCleaned: 0, ranchFed: 0, ranchGrass: 0, ranchTasks: 0,
             mailClaimed: 0, friendHarvested: 0, friendRanchStolen: 0,
             skippedRanch: '',
@@ -3565,6 +4043,7 @@
         if (sm.sold) { parts.push('出售' + sm.sold); }
         if (sm.farmTasks) { parts.push('农场任务' + sm.farmTasks); }
         if (sm.activeChests) { parts.push('活跃宝箱' + sm.activeChests); }
+        if (sm.petTravelOps) { parts.push('宠物出游' + sm.petTravelOps); }
         if (sm.ranchHarvested) { parts.push('牧场收获' + sm.ranchHarvested); }
         if (sm.ranchProduced) { parts.push('赶生产' + sm.ranchProduced); }
         if (sm.mailClaimed) { parts.push('邮件奖励' + sm.mailClaimed); }
@@ -3707,7 +4186,7 @@
                 supported: supported, noAuto: noAuto, startTime: Number(head.startTime || 0),
                 endTime: Number(head.endTime || 0), status: Number(head.status || 0) });
         }
-        var valid = scenes.filter(function (s) { return s && (s.scene === 1 || s.scene === 2); });
+        var valid = scenes.filter(function (s) { return s && (s.scene === 1 || s.scene === 2 || s.scene === 3); });
         if (!valid.length) { return; }
         valid.forEach(function (s) {
             (s.groups || []).forEach(function (group) {
@@ -3788,6 +4267,9 @@
             if (!state.tripped && cfg.farm.dailyTask) {
                 summary.farmTasks += yield claimTasks(SCENE_OLD_FARM, TASK_TYPE_FARM_DAILY, '农场每日', summary, sharedSet);
                 if (!state.tripped) { yield claimFarmActive(summary); }
+            }
+            if (!state.tripped && cfg.farm.petTravel) {
+                try { yield* petTravelCycle(summary); } catch (e) { warn('宠物出游跳过：' + e); }
             }
             if (!state.tripped && inspectRanch) {
                 resolveHostGid();
@@ -3907,6 +4389,7 @@
         state.cfg = mergeCfg(previous, patch);
         state.cfg.smartSchedule = !!state.cfg.smartSchedule;
         state.cfg.notifyOnHarvest = !!state.cfg.notifyOnHarvest;
+        state.cfg.farm.petTravel = !!state.cfg.farm.petTravel;
         state.cfg.delayMin = Math.max(0, Number(state.cfg.delayMin) || 0);
         state.cfg.delayMax = Math.max(state.cfg.delayMin, Number(state.cfg.delayMax) || state.cfg.delayMin);
         state.cfg.errorThreshold = Math.max(1, Number(state.cfg.errorThreshold) || 5);

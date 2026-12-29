@@ -69,6 +69,15 @@ class ConfigStoreMergeTest {
         assertFalse(OverlaySettings.merge(off, 0L, legacy).autoActivity)
     }
 
+    @Test fun petTravelDefaultsOnAndRoundTripsIndependently() {
+        assertEquals(true, base.farmPetTravel)
+        val off = base.copy(farmPetTravel = false)
+        assertEquals(false, OverlaySettings.switches(off)["farm_pet_travel"])
+        assertEquals(off, OverlaySettings.merge(base, 0L, OverlaySettings.switches(off)))
+        assertEquals(base, OverlaySettings.merge(off, 0L, OverlaySettings.switches(base)))
+        assertFalse(OverlaySettings.merge(off, 0L, legacy).farmPetTravel)
+    }
+
     @Test fun legacySnapshotOnlyOverridesPresentSwitches() {
         assertEquals(base.copy(enabled = false), OverlaySettings.merge(base, 0L, legacy))
     }
@@ -82,11 +91,11 @@ class ConfigStoreMergeTest {
     @Test fun newerOrEqualOverlayOnlyChangesSwitches() {
         val off = FarmConfig(enabled = false, smartSchedule = false, notifyOnHarvest = false,
             autoRefreshUi = false, harvest = false, removeDead = false, care = false, plant = false,
-            farmDailyTask = false, ranchEnabled = false, ranchHarvest = false, ranchPlace = false,
+            farmDailyTask = false, farmPetTravel = false, ranchEnabled = false, ranchHarvest = false, ranchPlace = false,
             ranchFeed = false, ranchCleanStroke = false, ranchDailyTask = false, mallDailyFree = false,
             dailyShare = false, mysteryShop = false, rareShop = false, autoActivity = false, claimMail = false, friendSteal = true)
         val switches = OverlaySettings.switches(off)
-        assertEquals(22, switches.size)
+        assertEquals(23, switches.size)
         val dirty = switches + mapOf(K.OVERLAY_UPDATED_AT to 3L, K.ERROR_THRESHOLD to 5,
             K.HEADLESS_ON_CLICK to false, K.HEADLESS_ON_AUTO to false,
             K.DELAY_MIN to 800, K.DELAY_MAX to 1800, K.STRATEGY to "bag", K.INTERVAL to 10,
@@ -98,7 +107,7 @@ class ConfigStoreMergeTest {
             K.FREEFORM_LISTEN_PACKAGE to "")
         val expected = base.copy(enabled = false, smartSchedule = false, notifyOnHarvest = false,
             autoRefreshUi = false, harvest = false, removeDead = false, care = false, plant = false,
-            farmDailyTask = false, ranchEnabled = false, ranchHarvest = false, ranchPlace = false,
+            farmDailyTask = false, farmPetTravel = false, ranchEnabled = false, ranchHarvest = false, ranchPlace = false,
             ranchFeed = false, ranchCleanStroke = false, ranchDailyTask = false, mallDailyFree = false,
             dailyShare = false, mysteryShop = false, rareShop = false, autoActivity = false, claimMail = false, friendSteal = true)
         assertEquals(expected, OverlaySettings.merge(base, 2L, dirty))

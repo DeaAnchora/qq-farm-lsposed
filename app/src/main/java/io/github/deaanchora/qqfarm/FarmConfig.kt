@@ -36,6 +36,7 @@ data class FarmConfig(
     var plant: Boolean = true,
     var sell: Boolean = false,
     var farmDailyTask: Boolean = true,
+    var farmPetTravel: Boolean = true,
     var plantStrategy: String = "bag",
     var seedId: Long = 0L,
     // 牧场
@@ -81,6 +82,7 @@ data class FarmConfig(
         farm.put("plant", plant)
         farm.put("sell", sell)
         farm.put("dailyTask", farmDailyTask)
+        farm.put("petTravel", farmPetTravel)
         root.put("farm", farm)
 
         val ranch = JSONObject()
@@ -119,6 +121,7 @@ data class FarmConfig(
         o.put("farmHarvest", harvest)
         o.put("farmCare", care)
         o.put("farmTask", farmDailyTask)
+        o.put("farmPetTravel", farmPetTravel)
         o.put("ranchAll", ranchHarvest || ranchPlace || ranchFeed || ranchCleanStroke)
         o.put("welfareAll", mallDailyFree || dailyShare || mysteryShop || rareShop || autoActivity)
         o.put("ranchTask", ranchDailyTask)
@@ -158,6 +161,7 @@ data class FarmConfig(
         edit.putBoolean(K.PLANT, plant)
         edit.putBoolean(K.SELL, sell)
         edit.putBoolean(K.FARM_TASK, farmDailyTask)
+        edit.putBoolean(K.FARM_PET_TRAVEL, farmPetTravel)
         edit.putString(K.STRATEGY, plantStrategy)
         edit.putLong(K.SEED_ID, seedId)
         edit.putBoolean(K.RANCH_ENABLED, ranchEnabled)
@@ -211,6 +215,7 @@ data class FarmConfig(
         const val PLANT = "farm_plant"
         const val SELL = "farm_sell"
         const val FARM_TASK = "farm_daily_task"
+        const val FARM_PET_TRAVEL = "farm_pet_travel"
         const val STRATEGY = "plant_strategy"
         const val SEED_ID = "seed_id"
         const val RANCH_ENABLED = "ranch_enabled"
@@ -265,6 +270,7 @@ data class FarmConfig(
                 plant = p.getBoolean(K.PLANT, d.plant),
                 sell = p.getBoolean(K.SELL, d.sell),
                 farmDailyTask = p.getBoolean(K.FARM_TASK, d.farmDailyTask),
+                farmPetTravel = p.getBoolean(K.FARM_PET_TRAVEL, d.farmPetTravel),
                 plantStrategy = p.getString(K.STRATEGY, d.plantStrategy) ?: "bag",
                 seedId = p.getLong(K.SEED_ID, d.seedId),
                 ranchEnabled = p.getBoolean(K.RANCH_ENABLED, d.ranchEnabled),

@@ -54,6 +54,7 @@ class MainActivity : Activity() {
     private lateinit var swPlant: Switch
     private lateinit var swSell: Switch
     private lateinit var swFarmTask: Switch
+    private lateinit var swPetTravel: Switch
 
     private lateinit var spStrategy: Spinner
     private lateinit var etSeedId: EditText
@@ -169,6 +170,7 @@ class MainActivity : Activity() {
         swPlant = findViewById(R.id.swPlant)
         swSell = findViewById(R.id.swSell)
         swFarmTask = findViewById(R.id.swFarmTask)
+        swPetTravel = findViewById(R.id.swPetTravel)
         spStrategy = findViewById(R.id.spStrategy)
         etSeedId = findViewById(R.id.etSeedId)
         swRanchHarvest = findViewById(R.id.swRanchHarvest)
@@ -607,6 +609,7 @@ class MainActivity : Activity() {
         swPlant.isChecked = cfg.plant
         swSell.isChecked = cfg.sell
         swFarmTask.isChecked = cfg.farmDailyTask
+        swPetTravel.isChecked = cfg.farmPetTravel
 
         spStrategy.setSelection(strategyKeys.indexOf(cfg.plantStrategy).coerceAtLeast(0))
         etSeedId.setText(if (cfg.seedId > 0) cfg.seedId.toString() else "")
@@ -664,6 +667,7 @@ class MainActivity : Activity() {
             plant = swPlant.isChecked,
             sell = swSell.isChecked,
             farmDailyTask = swFarmTask.isChecked,
+            farmPetTravel = swPetTravel.isChecked,
             plantStrategy = strategyKeys[idx],
             seedId = seedId,
             ranchEnabled = swRanchHarvest.isChecked || swRanchPlace.isChecked || swRanchFeed.isChecked ||
