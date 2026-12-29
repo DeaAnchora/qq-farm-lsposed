@@ -19,7 +19,7 @@
     if (!G) { return; }
     if (G.__qqFarmAuto && G.__qqFarmAuto.__installed____) { return; }
 
-    var BOT_VERSION = '1.1.3';
+    var BOT_VERSION = '1.1.4';
     var BRIDGE_TAG = '[QQFARM_BRIDGE]';
 
     // ---------------------------------------------------------------------
@@ -600,9 +600,28 @@
     }
 
     function parseAllCells(msg) {
-        var ranchIds = [], feedMachines = [], seenFm = Object.create(null);
+        var ranchIds = [], feedMachines = [], facilities = [], buildingItems = [], readyRegions = [];
+        var seenFm = Object.create(null), nowMs = ts();
+        PB.list(msg, 3).forEach(function (cell) {
+            var regionId = PB.int(cell, 6);
+            var status = PB.int(cell, 4);
+            var unlockEndTime = PB.int(cell, 10);
+            if (regionId > 0 && (status === CELL_STATUS_PENDING_CONFIRM ||
+                (status === CELL_STATUS_UNLOCKING && unlockEndTime > 0 && toEpochMs(unlockEndTime) <= nowMs))) {
+                addUniqueId(readyRegions, regionId);
+            }
+        });
         PB.list(msg, 4).forEach(function (info) {
             var instId = PB.int(info, 1);
+            facilities.push({
+                instanceId: instId,
+                facilityId: PB.int(info, 2),
+                moduleType: PB.int(info, 3),
+                level: PB.int(info, 7),
+                state: PB.int(info, 12),
+                upgradeState: PB.int(info, 13),
+                upgradeEndTime: PB.int(info, 14)
+            });
             if (PB.has(info, 20)) {
                 var ranchSub = PB.sub(info, 20);
                 var ranchInstId = (ranchSub && PB.int(ranchSub, 1)) || instId;
@@ -614,7 +633,23 @@
                 feedMachines.push({ instanceId: instId, feedMachine: fm });
             }
         });
-        return { ranchIds: ranchIds, feedMachines: feedMachines };
+        PB.list(msg, 5).forEach(function (item) {
+            buildingItems.push({
+                instanceId: PB.int(item, 1),
+                facilityId: PB.int(item, 2),
+                level: PB.int(item, 3),
+                state: 0,
+                upgradeState: PB.int(item, 5),
+                upgradeEndTime: PB.int(item, 6)
+            });
+        });
+        return {
+            ranchIds: ranchIds,
+            feedMachines: feedMachines,
+            facilities: facilities,
+            buildingItems: buildingItems,
+            readyRegions: readyRegions
+        };
     }
 
     function decodeMysteryCard(m) {
@@ -775,13 +810,18 @@
             var m = PB.parse(bytes);
             var ti = PB.sub(m, 1);
             if (!ti) { return { tasks: [], actives: [] }; }
-            var tasks = [], i;
+            var tasks = [], seenIds = Object.create(null), i;
             var groups = [PB.list(ti, 1), PB.list(ti, 2), PB.list(ti, 3)];
             for (var gi = 0; gi < groups.length; gi++) {
                 for (i = 0; i < groups[gi].length; i++) {
                     var t = groups[gi][i];
+                    var tid = PB.int(t, 1);
+                    if (tid > 0) {
+                        if (seenIds[tid]) { continue; }
+                        seenIds[tid] = true;
+                    }
                     tasks.push({
-                        id: PB.int(t, 1),
+                        id: tid,
                         progress: PB.int(t, 2),
                         claimed: PB.bool(t, 3),
                         unlocked: PB.bool(t, 4),
@@ -1506,7 +1546,7 @@
         autoRefreshUi: true,
         jitterPct: 20,
         farm: { harvest: true, removeDead: true, care: true, plant: true, sell: false, dailyTask: true, petTravel: true },
-        ranch: { enabled: true, harvest: true, place: true, feed: true, cleanStroke: true, dailyTask: true },
+        ranch: { enabled: true, harvest: true, place: true, feed: true, cleanStroke: true, upgrade: true, dailyTask: true },
         activityMonitor: false,
         welfare: { mallDailyFree: true, dailyShare: true, mysteryShop: true, rareShop: true, autoActivity: true, claimMail: true },
         friend: { steal: false },
@@ -1772,6 +1812,9 @@
         CleanAllRanch: ['ranchChanged', 'taskChanged'],
         TriggerProduce: ['ranchChanged', 'taskChanged'],
         AddFeed: ['ranchChanged', 'bagChanged', 'taskChanged'],
+        CompleteBuildingUpgrade: ['ranchChanged', 'bagChanged', 'taskChanged'],
+        CompleteRegionUnlock: ['ranchChanged', 'bagChanged', 'taskChanged'],
+        UpgradeBuilding: ['ranchChanged', 'bagChanged', 'taskChanged'],
         Purchase: ['bagChanged'],
         ClaimShareReward: ['bagChanged'],
         RefreshShopBuy: ['bagChanged'],
@@ -1833,7 +1876,21 @@
         134: 'report'
     };
     var TASK_TYPE_FARM_DAILY = 2;
+    var TASK_TYPE_RANCH_GROWTH = 4;
     var TASK_TYPE_RANCH_DAILY = 5;
+    var TASK_TYPE_RANCH_SIDE = 6;
+    var RANCH_TASK_TYPES = [TASK_TYPE_RANCH_GROWTH, TASK_TYPE_RANCH_DAILY, TASK_TYPE_RANCH_SIDE];
+    var ACTIVE_TYPE_DAILY = 1;
+    var ACTIVE_TYPE_WEEKLY = 2;
+    var CELL_STATUS_UNLOCKING = 7;
+    var CELL_STATUS_PENDING_CONFIRM = 8;
+    var FACILITY_STATE_VIRTUAL = 2;
+    var FACILITY_STATE_READY = 3;
+    var UPGRADE_STATE_UNKNOWN = 0;
+    var UPGRADE_STATE_WAITING = 1;
+    var UPGRADE_STATE_READY = 2;
+    var MC_COND_LEVEL = 1;
+    var MC_COND_RANCH_LEVEL = 2;
     var PHASE_MATURE = 6;
     var PHASE_DEAD = 7;
     var HARVEST_OP_SHELVES = 2;
@@ -2291,7 +2348,8 @@
     // ---------------------------------------------------------------------
     // 9. 任务（农场 / 牧场共用 TaskService）
     // ---------------------------------------------------------------------
-    function* claimTasks(sceneId, taskType, label, summary, sharedSet) {
+    function* claimTasks(sceneId, taskTypes, label, summary, sharedSet) {
+        var allowed = Array.isArray(taskTypes) ? taskTypes : [taskTypes];
         var ti = yield act('读取' + label + '任务', SVC.task, 'TaskInfo', ENC.taskInfo(sceneId), DEC.taskInfo);
         if (!ti.ok) { return 0; }
         var tasks = (ti.data && ti.data.tasks) || [];
@@ -2299,14 +2357,14 @@
         var needShare = false;
         for (var i = 0; i < tasks.length; i++) {
             var t = tasks[i];
-            if (t.taskType !== taskType) { continue; }
+            if (allowed.indexOf(t.taskType) < 0) { continue; }
             if (t.claimed) { continue; }
             if (!t.unlocked) { continue; }
             if (t.totalProgress > 0 && t.progress < t.totalProgress) {
                 if (SHARE_TASK_RE.test(t.desc || '')) { needShare = true; }
                 continue;
             }
-            ids.push(t.id);
+            if (t.id > 0) { addUniqueId(ids, t.id); }
         }
         if (needShare && !state.tripped) {
             yield* reportSelfShare(DAY_SHARE_ID, sharedSet || Object.create(null));
@@ -2326,34 +2384,237 @@
         return claimed;
     }
 
-    function* claimFarmActive(summary) {
-        var ti = yield act('读取农场活跃度', SVC.task, 'TaskInfo', ENC.taskInfo(SCENE_OLD_FARM), DEC.taskInfo);
-        if (!ti.ok || !ti.data) { return; }
+    function* claimActiveChests(sceneId, label, summary, optional) {
+        var ti;
+        if (optional) {
+            ti = yield rpc(SVC.task, 'TaskInfo', ENC.taskInfo(sceneId), DEC.taskInfo, '读取' + label + '活跃度');
+            if (!ti || !ti.ok || !ti.data) {
+                if (ti && !ti.ok) { warn('读取' + label + '活跃度跳过：' + (ti.error || '')); }
+                return;
+            }
+        } else {
+            ti = yield act('读取' + label + '活跃度', SVC.task, 'TaskInfo', ENC.taskInfo(sceneId), DEC.taskInfo);
+            if (!ti.ok || !ti.data) { return; }
+        }
         var actives = ti.data.actives || [];
-        var points = [];
+        var byType = Object.create(null);
         for (var i = 0; i < actives.length; i++) {
             var a = actives[i];
-            if (a.type !== 1) { continue; }
+            if (a.type !== ACTIVE_TYPE_DAILY && a.type !== ACTIVE_TYPE_WEEKLY) { continue; }
             for (var j = 0; j < a.rewards.length; j++) {
                 var rw = a.rewards[j];
-                if (rw.status === 1 && a.progress >= rw.needProgress) { points.push(rw.pointId); }
+                if (rw.status === 1 && a.progress >= rw.needProgress && rw.pointId > 0) {
+                    if (!byType[a.type]) { byType[a.type] = []; }
+                    addUniqueId(byType[a.type], rw.pointId);
+                }
             }
         }
-        if (!points.length) { return; }
-        var res = yield act('领取农场活跃度宝箱 x' + points.length, SVC.task, 'ClaimDailyReward', ENC.claimDaily(1, points), DEC.taskClaim);
-        if (res.ok) { summary.activeChests += points.length; }
+        var types = [ACTIVE_TYPE_DAILY, ACTIVE_TYPE_WEEKLY];
+        for (var tiIdx = 0; tiIdx < types.length && !state.tripped; tiIdx++) {
+            var activeType = types[tiIdx];
+            var points = byType[activeType];
+            if (!points || !points.length) { continue; }
+            var typeLabel = activeType === ACTIVE_TYPE_WEEKLY ? '周活跃' : '日活跃';
+            if (optional) {
+                yield sleep(randInt(state.cfg.delayMin, state.cfg.delayMax));
+                if (state.tripped) { return; }
+                var optRes = yield rpc(SVC.task, 'ClaimDailyReward', ENC.claimDaily(activeType, points), DEC.taskClaim,
+                    '领取' + label + typeLabel + '宝箱 x' + points.length);
+                if (optRes && optRes.ok) {
+                    markRoundChange('ClaimDailyReward');
+                    summary.activeChests += points.length;
+                    log('领取' + label + typeLabel + '宝箱 x' + points.length);
+                } else {
+                    warn('领取' + label + typeLabel + '宝箱跳过：' + ((optRes && optRes.error) || ''));
+                }
+            } else {
+                var res = yield act('领取' + label + typeLabel + '宝箱 x' + points.length,
+                    SVC.task, 'ClaimDailyReward', ENC.claimDaily(activeType, points), DEC.taskClaim);
+                if (res.ok) { summary.activeChests += points.length; }
+            }
+        }
     }
 
     // ---------------------------------------------------------------------
     // 10. 牧场动作
     // ---------------------------------------------------------------------
+    function getSelfModel() {
+        for (var i = 0; i < state.moduleIds.length; i++) {
+            var ns = state.modules[state.moduleIds[i]];
+            if (!ns) { continue; }
+            var model = ns.selfModel || (ns.GlobalData && ns.GlobalData.selfModel) || (ns.default && ns.default.selfModel);
+            if (model) { return model; }
+        }
+        return null;
+    }
+
+    function parseCostItems(raw) {
+        if (!raw) { return []; }
+        if (Array.isArray(raw)) {
+            return raw.map(function (item) {
+                if (!item || typeof item !== 'object') { return null; }
+                var id = Number(item.id || item.item_id || 0);
+                var count = Number(item.count !== undefined ? item.count : item.price) || 0;
+                return id > 0 && count > 0 ? { id: id, count: count } : null;
+            }).filter(Boolean);
+        }
+        if (typeof raw !== 'string') { return []; }
+        return raw.split(';').map(function (part) { return part.trim(); }).filter(Boolean).map(function (part) {
+            var segs = part.split(':');
+            var id = Number(segs[0]) || 0;
+            var count = Number(segs[1]) || 0;
+            return id > 0 && count > 0 ? { id: id, count: count } : null;
+        }).filter(Boolean);
+    }
+
+    function isUpgradeConditionsMet(rawConds, selfModel) {
+        if (!rawConds || !selfModel) { return true; }
+        var selfLevel = Number(selfModel.level) || 0;
+        var ranchLevel = Number(selfModel.bigFarmLevel) || 0;
+        var entries = [];
+        if (Array.isArray(rawConds)) {
+            for (var i = 0; i < rawConds.length; i++) {
+                var c = rawConds[i];
+                if (typeof c === 'string') {
+                    var ps = c.split(':');
+                    entries.push({ type: Number(ps[0]) || 0, val: Number(ps[1]) || 0 });
+                } else if (c && typeof c === 'object') {
+                    entries.push({
+                        type: Number(c.type || c.cond_type) || 0,
+                        val: Number(c.value !== undefined ? c.value : (c.val !== undefined ? c.val : c.level)) || 0
+                    });
+                }
+            }
+        } else if (typeof rawConds === 'string') {
+            var parts = rawConds.split(';');
+            for (var j = 0; j < parts.length; j++) {
+                var trimmed = parts[j].trim();
+                if (!trimmed) { continue; }
+                var kv = trimmed.split(':');
+                entries.push({ type: Number(kv[0]) || 0, val: Number(kv[1]) || 0 });
+            }
+        }
+        for (var k = 0; k < entries.length; k++) {
+            var e = entries[k];
+            if (!(e.val > 0)) { continue; }
+            if (e.type === MC_COND_LEVEL && selfLevel > 0 && selfLevel < e.val) { return false; }
+            if (e.type === MC_COND_RANCH_LEVEL && ranchLevel > 0 && ranchLevel < e.val) { return false; }
+        }
+        return true;
+    }
+
+    function* ranchUpgradeCycle(parsedCells, summary) {
+        var cfg = state.cfg;
+        if (!parsedCells) { return null; }
+        var nowMs = ts();
+        var readyInstIds = [];
+        var allItems = (parsedCells.facilities || []).concat(parsedCells.buildingItems || []);
+        for (var i = 0; i < allItems.length; i++) {
+            var item = allItems[i];
+            if (!(item && item.instanceId > 0)) { continue; }
+            var ready = item.upgradeState === UPGRADE_STATE_READY ||
+                (item.upgradeState === UPGRADE_STATE_WAITING && item.upgradeEndTime > 0 && toEpochMs(item.upgradeEndTime) <= nowMs);
+            if (ready) { addUniqueId(readyInstIds, item.instanceId); }
+        }
+
+        var completedAny = false;
+        for (var ri = 0; ri < readyInstIds.length && !state.tripped && state.cfg.ranch.upgrade; ri++) {
+            var instId = readyInstIds[ri];
+            yield sleep(randInt(cfg.delayMin, cfg.delayMax));
+            if (state.tripped || !state.cfg.ranch.upgrade) { return parsedCells; }
+            var done = yield* optionalCall(SVC.homestead, 'CompleteBuildingUpgrade', new PB.Writer().int(1, instId));
+            if (done) {
+                completedAny = true;
+                markRoundChange('CompleteBuildingUpgrade');
+                summary.ranchUpgraded++;
+                log('牧场设施升级完成：instId=' + instId);
+            }
+        }
+
+        var readyRegions = parsedCells.readyRegions || [];
+        for (var rgi = 0; rgi < readyRegions.length && !state.tripped && state.cfg.ranch.upgrade; rgi++) {
+            var regionId = readyRegions[rgi];
+            yield sleep(randInt(cfg.delayMin, cfg.delayMax));
+            if (state.tripped || !state.cfg.ranch.upgrade) { return parsedCells; }
+            var regDone = yield* optionalCall(SVC.homestead, 'CompleteRegionUnlock', new PB.Writer().int(1, regionId));
+            if (regDone) {
+                completedAny = true;
+                markRoundChange('CompleteRegionUnlock');
+                summary.ranchUpgraded++;
+                log('牧场区域解锁完成：regionId=' + regionId);
+            }
+        }
+
+        if (completedAny && !state.tripped) {
+            var refreshed = yield* optionalCall(SVC.homestead, 'AllCells', new PB.Writer());
+            if (refreshed) { parsedCells = parseAllCells(refreshed); }
+        }
+
+        if (state.tripped || !state.cfg.ranch.upgrade) { return parsedCells; }
+
+        yield* ensurePastureConfigs('MCFacilityConfig');
+        var facilityRows = getAllTableRows(getTable('MCFacilityConfig'));
+        var byFid = Object.create(null);
+        for (var fi = 0; fi < facilityRows.length; fi++) {
+            var row = facilityRows[fi];
+            var fid = Number(row && (row.facility_id || row.id)) || 0;
+            if (fid > 0) { byFid[fid] = row; }
+        }
+        if (!Object.keys(byFid).length) { return parsedCells; }
+
+        var selfModel = getSelfModel();
+        var candidates = [];
+        var seenCand = Object.create(null);
+        var currentItems = (parsedCells.facilities || []).concat(parsedCells.buildingItems || []);
+        for (var ci = 0; ci < currentItems.length; ci++) {
+            var f = currentItems[ci];
+            if (!(f && f.instanceId > 0 && f.facilityId > 0) || seenCand[f.instanceId]) { continue; }
+            seenCand[f.instanceId] = true;
+            if (f.upgradeState !== UPGRADE_STATE_UNKNOWN) { continue; }
+            if (f.state === FACILITY_STATE_VIRTUAL || f.state === FACILITY_STATE_READY) { continue; }
+            candidates.push(f);
+        }
+
+        var attempts = 0;
+        for (var k = 0; k < candidates.length && attempts < 5 && !state.tripped && state.cfg.ranch.upgrade; k++) {
+            var cand = candidates[k];
+            var curRow = byFid[cand.facilityId];
+            var nextId = Number(curRow && curRow.next_facility_id) || 0;
+            var nextRow = nextId > 0 ? byFid[nextId] : null;
+            if (!nextId || !nextRow) { continue; }
+            if (!isUpgradeConditionsMet(nextRow.upgrade_conditions, selfModel)) { continue; }
+            var costs = parseCostItems(nextRow.upgrade_cost);
+            var hasRestrictedCurrency = costs.some(function (c) {
+                return c.id === CURRENCY_DIAMOND || c.id === CURRENCY_COUPON;
+            });
+            if (hasRestrictedCurrency) { continue; }
+            yield sleep(randInt(cfg.delayMin, cfg.delayMax));
+            if (state.tripped || !state.cfg.ranch.upgrade) { break; }
+            attempts++;
+            var up = yield* optionalCall(SVC.homestead, 'UpgradeBuilding', new PB.Writer().int(1, cand.instanceId));
+            if (up) {
+                markRoundChange('UpgradeBuilding');
+                summary.ranchUpgraded++;
+                var curLv = cand.level || Number(curRow && curRow.level) || 0;
+                var nextLv = Number(nextRow && nextRow.level) || (curLv + 1);
+                var fName = (curRow && curRow.name) || (nextRow && nextRow.name) || ('设施' + cand.facilityId);
+                log('牧场设施升级：' + fName + ' Lv.' + curLv + ' -> Lv.' + nextLv + ' (instId=' + cand.instanceId + ')');
+            }
+        }
+        return parsedCells;
+    }
+
     function* ranchCycle(summary) {
         var hostGid = resolveHostGid();
         var cfg = state.cfg;
         var cellFeedMachines = null;
+        var parsedCells = null;
         var cells = yield* optionalCall(SVC.homestead, 'AllCells', new PB.Writer());
         if (cells) {
-            var parsedCells = parseAllCells(cells);
+            parsedCells = parseAllCells(cells);
+            if (cfg.ranch.upgrade && !state.tripped) {
+                parsedCells = (yield* ranchUpgradeCycle(parsedCells, summary)) || parsedCells;
+            }
             if (parsedCells.ranchIds.length) {
                 mergeRanchIds(parsedCells.ranchIds);
             }
@@ -2361,6 +2622,8 @@
                 cellFeedMachines = parsedCells.feedMachines;
             }
         }
+        var manageAnimals = cfg.ranch.harvest || cfg.ranch.place !== false || cfg.ranch.feed || cfg.ranch.cleanStroke;
+        if (!manageAnimals || state.tripped) { return; }
         var detail = yield act('读取牧场详情', SVC.animal, 'GetRanchDetail',
             ENC.ranchDetail(0, state.ranchInstIds), DEC.ranchDetail);
         if (!detail.ok) {
@@ -2474,9 +2737,12 @@
         }
     }
 
-    var PASTURE_CONFIG_NAMES = ['MCAnimalConfig', 'MCAnimalMutation', 'MCAnimalShine'];
+    var PASTURE_CONFIG_NAMES = ['MCAnimalConfig', 'MCAnimalMutation', 'MCAnimalShine', 'MCFacilityConfig'];
 
-    function hasPastureConfigs() {
+    function hasPastureConfigs(requireTable) {
+        if (requireTable && requireTable !== 'MCAnimalConfig') {
+            return getAllTableRows(getTable(requireTable)).length > 0;
+        }
         var helper = state.animalConfigHelper;
         if (helper && typeof helper.getAllAnimals === 'function') {
             var rows = helper.getAllAnimals();
@@ -2485,8 +2751,8 @@
         return getAllTableRows(getTable('MCAnimalConfig')).length > 0;
     }
 
-    function* ensurePastureConfigs() {
-        if (hasPastureConfigs()) { return true; }
+    function* ensurePastureConfigs(requireTable) {
+        if (hasPastureConfigs(requireTable)) { return true; }
         var oops = state.oops || (state.modules[MOD_OOPS] && state.modules[MOD_OOPS].oops);
         var cf = (oops && oops.configFactory) || getConfigFactory();
         if (!oops || !oops.res || typeof oops.res.loadBundle !== 'function' || !cf) { return false; }
@@ -2504,13 +2770,13 @@
                     try { cf.parseConfigSync(PASTURE_CONFIG_NAMES[i]); } catch (e) { }
                 }
             }
-            if (!hasPastureConfigs() && typeof cf.initialize === 'function') {
+            if (!hasPastureConfigs(requireTable) && typeof cf.initialize === 'function') {
                 yield awaitPromise(cf.initialize({ names: PASTURE_CONFIG_NAMES }), 8000);
             }
         } catch (e) {
             warn('懒加载牧场配置表失败（已跳过）：' + (e && e.message ? e.message : e));
         }
-        var loaded = hasPastureConfigs();
+        var loaded = hasPastureConfigs(requireTable);
         if (loaded) {
             log('已懒加载牧场配置表（mcRes）');
         }
@@ -4024,7 +4290,7 @@
             durationMs: 0,
             lands: 0, harvested: 0, removed: 0, watered: 0, weeded: 0, insect: 0, planted: 0, sold: 0,
             farmTasks: 0, activeChests: 0, petTravelOps: 0, mallFree: 0, shareClaimed: 0, mysteryBought: 0, rareShopBought: 0, activityClaimed: 0,
-            ranchRanches: 0, ranchAnimals: 0, ranchHarvested: 0, ranchProduced: 0, ranchPlaced: 0, ranchCleaned: 0, ranchFed: 0, ranchGrass: 0, ranchTasks: 0,
+            ranchRanches: 0, ranchAnimals: 0, ranchHarvested: 0, ranchProduced: 0, ranchPlaced: 0, ranchCleaned: 0, ranchFed: 0, ranchGrass: 0, ranchUpgraded: 0, ranchTasks: 0,
             mailClaimed: 0, friendHarvested: 0, friendRanchStolen: 0,
             skippedRanch: '',
             errors: 0
@@ -4058,6 +4324,7 @@
         if (sm.ranchCleaned) { parts.push('清扫' + sm.ranchCleaned); }
         if (sm.ranchFed) { parts.push('喂食' + sm.ranchFed); }
         if (sm.ranchGrass) { parts.push('添草' + sm.ranchGrass); }
+        if (sm.ranchUpgraded) { parts.push('设施升级' + sm.ranchUpgraded); }
         if (sm.ranchTasks) { parts.push('牧场任务' + sm.ranchTasks); }
         if (!parts.length) { return '本轮无变更'; }
         return parts.join('，');
@@ -4249,7 +4516,7 @@
         state.pendingDueAt = 0;
         clearNextRun();
         var inspectFarm = cfg.farm.harvest || cfg.farm.removeDead || cfg.farm.care || cfg.farm.plant || cfg.farm.sell;
-        var inspectRanch = cfg.ranch.enabled && (cfg.ranch.harvest || cfg.ranch.place !== false || cfg.ranch.feed || cfg.ranch.cleanStroke);
+        var inspectRanch = cfg.ranch.enabled && (cfg.ranch.harvest || cfg.ranch.place !== false || cfg.ranch.feed || cfg.ranch.cleanStroke || cfg.ranch.upgrade);
         var preserveHome = friendEnabled() && !inspectFarm && !inspectRanch;
         if (!preserveHome) {
             state.latestLands = [];
@@ -4266,7 +4533,7 @@
             }
             if (!state.tripped && cfg.farm.dailyTask) {
                 summary.farmTasks += yield claimTasks(SCENE_OLD_FARM, TASK_TYPE_FARM_DAILY, '农场每日', summary, sharedSet);
-                if (!state.tripped) { yield claimFarmActive(summary); }
+                if (!state.tripped) { yield claimActiveChests(SCENE_OLD_FARM, '农场', summary, false); }
             }
             if (!state.tripped && cfg.farm.petTravel) {
                 try { yield* petTravelCycle(summary); } catch (e) { warn('宠物出游跳过：' + e); }
@@ -4276,7 +4543,8 @@
                 yield ranchCycle(summary);
             }
             if (!state.tripped && cfg.ranch.enabled && cfg.ranch.dailyTask) {
-                summary.ranchTasks += yield claimTasks(SCENE_BIG_FARM, TASK_TYPE_RANCH_DAILY, '牧场每日', summary, sharedSet);
+                summary.ranchTasks += yield claimTasks(SCENE_BIG_FARM, RANCH_TASK_TYPES, '牧场', summary, sharedSet);
+                if (!state.tripped) { yield claimActiveChests(SCENE_BIG_FARM, '牧场', summary, true); }
             }
             if (!state.tripped && (cfg.welfare.mallDailyFree || cfg.welfare.dailyShare || cfg.welfare.mysteryShop || cfg.welfare.rareShop)) {
                 yield welfareCycle(summary);
@@ -4390,6 +4658,7 @@
         state.cfg.smartSchedule = !!state.cfg.smartSchedule;
         state.cfg.notifyOnHarvest = !!state.cfg.notifyOnHarvest;
         state.cfg.farm.petTravel = !!state.cfg.farm.petTravel;
+        state.cfg.ranch.upgrade = !!state.cfg.ranch.upgrade;
         state.cfg.delayMin = Math.max(0, Number(state.cfg.delayMin) || 0);
         state.cfg.delayMax = Math.max(state.cfg.delayMin, Number(state.cfg.delayMax) || state.cfg.delayMin);
         state.cfg.errorThreshold = Math.max(1, Number(state.cfg.errorThreshold) || 5);

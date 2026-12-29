@@ -63,6 +63,7 @@ class MainActivity : Activity() {
     private lateinit var swRanchPlace: Switch
     private lateinit var swRanchFeed: Switch
     private lateinit var swRanchClean: Switch
+    private lateinit var swRanchUpgrade: Switch
     private lateinit var swRanchTask: Switch
     private lateinit var swMallDailyFree: Switch
     private lateinit var swDailyShare: Switch
@@ -177,6 +178,7 @@ class MainActivity : Activity() {
         swRanchPlace = findViewById(R.id.swRanchPlace)
         swRanchFeed = findViewById(R.id.swRanchFeed)
         swRanchClean = findViewById(R.id.swRanchClean) // ranch_clean_stroke: 自动清扫牧场
+        swRanchUpgrade = findViewById(R.id.swRanchUpgrade)
         swRanchTask = findViewById(R.id.swRanchTask)
         swMallDailyFree = findViewById(R.id.swMallDailyFree)
         swDailyShare = findViewById(R.id.swDailyShare)
@@ -618,6 +620,7 @@ class MainActivity : Activity() {
         swRanchPlace.isChecked = cfg.ranchPlace
         swRanchFeed.isChecked = cfg.ranchFeed
         swRanchClean.isChecked = cfg.ranchCleanStroke
+        swRanchUpgrade.isChecked = cfg.ranchUpgrade
         swRanchTask.isChecked = cfg.ranchDailyTask
         swMallDailyFree.isChecked = cfg.mallDailyFree
         swDailyShare.isChecked = cfg.dailyShare
@@ -671,11 +674,12 @@ class MainActivity : Activity() {
             plantStrategy = strategyKeys[idx],
             seedId = seedId,
             ranchEnabled = swRanchHarvest.isChecked || swRanchPlace.isChecked || swRanchFeed.isChecked ||
-                swRanchClean.isChecked || swRanchTask.isChecked,
+                swRanchClean.isChecked || swRanchUpgrade.isChecked || swRanchTask.isChecked,
             ranchHarvest = swRanchHarvest.isChecked,
             ranchPlace = swRanchPlace.isChecked,
             ranchFeed = swRanchFeed.isChecked,
             ranchCleanStroke = swRanchClean.isChecked,
+            ranchUpgrade = swRanchUpgrade.isChecked,
             ranchDailyTask = swRanchTask.isChecked,
             mallDailyFree = swMallDailyFree.isChecked,
             dailyShare = swDailyShare.isChecked,

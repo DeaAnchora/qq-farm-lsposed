@@ -128,6 +128,9 @@
     <string name="farm_pet_travel">宠物自动出游</string>
     <string name="farm_pet_travel_hint">自动领初始行囊、归来结算与信件，派空闲狗狗出游（缺食物时仅用金币购买，不动看家狗），并领取卡册进度奖励。</string>
     <string name="ranch_clean">自动清扫牧场</string>
+    <string name="ranch_upgrade">自动升级设施</string>
+    <string name="ranch_upgrade_hint">自动完成已就绪的牧场设施升级与区域解锁，并为满足条件的空闲设施发起升级（不花钻石或点券、不加速）。</string>
+    <string name="ranch_task">自动领取牧场任务与活跃度宝箱</string>
     <string name="scope_note">默认仅操作自家农牧场；开启好友收取后将按随机延迟收取可偷好友的作物与产物，请自行评估风控风险。</string>
     <string name="rare_shop">每日购买稀有商店</string>
     <string name="rare_shop_hint">自动买光「稀有」页的免费、金币等商品，不花钻石或点券，不刷新货架。</string>

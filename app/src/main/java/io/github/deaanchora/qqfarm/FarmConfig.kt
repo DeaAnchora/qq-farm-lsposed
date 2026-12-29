@@ -45,6 +45,7 @@ data class FarmConfig(
     var ranchPlace: Boolean = true,
     var ranchFeed: Boolean = true,
     var ranchCleanStroke: Boolean = true,
+    var ranchUpgrade: Boolean = true,
     var ranchDailyTask: Boolean = true,
     // 福利
     var mallDailyFree: Boolean = true,
@@ -91,6 +92,7 @@ data class FarmConfig(
         ranch.put("place", ranchPlace)
         ranch.put("feed", ranchFeed)
         ranch.put("cleanStroke", ranchCleanStroke)
+        ranch.put("upgrade", ranchUpgrade)
         ranch.put("dailyTask", ranchDailyTask)
         root.put("ranch", ranch)
 
@@ -123,6 +125,7 @@ data class FarmConfig(
         o.put("farmTask", farmDailyTask)
         o.put("farmPetTravel", farmPetTravel)
         o.put("ranchAll", ranchHarvest || ranchPlace || ranchFeed || ranchCleanStroke)
+        o.put("ranchUpgrade", ranchUpgrade)
         o.put("welfareAll", mallDailyFree || dailyShare || mysteryShop || rareShop || autoActivity)
         o.put("ranchTask", ranchDailyTask)
         return o.toString()
@@ -169,6 +172,7 @@ data class FarmConfig(
         edit.putBoolean(K.RANCH_PLACE, ranchPlace)
         edit.putBoolean(K.RANCH_FEED, ranchFeed)
         edit.putBoolean(K.RANCH_CLEAN, ranchCleanStroke)
+        edit.putBoolean(K.RANCH_UPGRADE, ranchUpgrade)
         edit.putBoolean(K.RANCH_TASK, ranchDailyTask)
         edit.putBoolean(K.MALL_DAILY_FREE, mallDailyFree)
         edit.putBoolean(K.DAILY_SHARE, dailyShare)
@@ -223,6 +227,7 @@ data class FarmConfig(
         const val RANCH_PLACE = "ranch_place"
         const val RANCH_FEED = "ranch_feed"
         const val RANCH_CLEAN = "ranch_clean_stroke"
+        const val RANCH_UPGRADE = "ranch_upgrade"
         const val RANCH_TASK = "ranch_daily_task"
         const val MALL_DAILY_FREE = "welfare_mall_daily_free"
         const val DAILY_SHARE = "welfare_daily_share"
@@ -278,6 +283,7 @@ data class FarmConfig(
                 ranchPlace = p.getBoolean(K.RANCH_PLACE, d.ranchPlace),
                 ranchFeed = p.getBoolean(K.RANCH_FEED, d.ranchFeed),
                 ranchCleanStroke = p.getBoolean(K.RANCH_CLEAN, d.ranchCleanStroke),
+                ranchUpgrade = p.getBoolean(K.RANCH_UPGRADE, d.ranchUpgrade),
                 ranchDailyTask = p.getBoolean(K.RANCH_TASK, d.ranchDailyTask),
                 mallDailyFree = p.getBoolean(K.MALL_DAILY_FREE, d.mallDailyFree),
                 dailyShare = p.getBoolean(K.DAILY_SHARE, d.dailyShare),

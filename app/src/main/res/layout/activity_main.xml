@@ -176,9 +176,16 @@
                     android:text="@string/ranch_clean" />
                 <View style="@style/PorcelainDivider" />
                 <Switch
+                    android:id="@+id/swRanchUpgrade"
+                    style="@style/RowSwitch"
+                    android:checked="true"
+                    android:text="@string/ranch_upgrade" />
+                <TextView style="@style/PorcelainHint" android:text="@string/ranch_upgrade_hint" />
+                <View style="@style/PorcelainDivider" />
+                <Switch
                     android:id="@+id/swRanchTask"
                     style="@style/RowSwitch"
-                    android:text="自动领取牧场每日任务（task_type=5）" />
+                    android:text="@string/ranch_task" />
             </LinearLayout>
 
             <LinearLayout style="@style/PorcelainCard">

@@ -104,6 +104,7 @@ class GameOverlayController(private val activity: Activity) {
     private lateinit var swFarmTask: ToggleRow
     private lateinit var swPetTravel: ToggleRow
     private lateinit var swRanch: ToggleRow
+    private lateinit var swRanchUpgrade: ToggleRow
     private lateinit var swRanchTask: ToggleRow
     private lateinit var swRareShop: ToggleRow
     private lateinit var swAutoActivity: ToggleRow
@@ -444,13 +445,19 @@ class GameOverlayController(private val activity: Activity) {
             c.ranchPlace = checked
             c.ranchFeed = checked
             c.ranchCleanStroke = checked
-            c.ranchEnabled = checked || c.ranchDailyTask
+            c.ranchEnabled = checked || c.ranchUpgrade || c.ranchDailyTask
             GameHooks.saveAndPush(c)
         }
-        swRanchTask = addSwitch("牧场每日任务") { checked ->
+        swRanchUpgrade = addSwitch("自动升级设施") { checked ->
+            val c = GameHooks.currentConfig()
+            c.ranchUpgrade = checked
+            c.ranchEnabled = checked || c.ranchHarvest || c.ranchPlace || c.ranchFeed || c.ranchCleanStroke || c.ranchDailyTask
+            GameHooks.saveAndPush(c)
+        }
+        swRanchTask = addSwitch("牧场任务与宝箱") { checked ->
             val c = GameHooks.currentConfig()
             c.ranchDailyTask = checked
-            c.ranchEnabled = checked || c.ranchHarvest || c.ranchPlace || c.ranchFeed || c.ranchCleanStroke
+            c.ranchEnabled = checked || c.ranchHarvest || c.ranchPlace || c.ranchFeed || c.ranchCleanStroke || c.ranchUpgrade
             GameHooks.saveAndPush(c)
         }
 
@@ -734,6 +741,7 @@ class GameOverlayController(private val activity: Activity) {
         swFarmTask.setCheckedSilently(c.farmDailyTask)
         swPetTravel.setCheckedSilently(c.farmPetTravel)
         swRanch.setCheckedSilently(c.ranchHarvest || c.ranchPlace || c.ranchFeed || c.ranchCleanStroke)
+        swRanchUpgrade.setCheckedSilently(c.ranchUpgrade)
         swRanchTask.setCheckedSilently(c.ranchDailyTask)
         swRareShop.setCheckedSilently(c.rareShop)
         swAutoActivity.setCheckedSilently(c.autoActivity)

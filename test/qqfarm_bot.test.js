@@ -900,9 +900,11 @@ test('农场每日任务：只领 task_type=2 且已完成的奖励 + 活跃度�
     assert.strictEqual(farmBatch[0].service, 'gamepb.taskpb.TaskService');
 
     const daily = findCalls(server.calls, 'ClaimDailyReward');
-    assert.strictEqual(daily.length, 1);
+    assert.strictEqual(daily.length, 2, '应分别领取日活跃(1)与周活跃(2)宝箱');
     assert.strictEqual(PBQ.num(daily[0].m, 1), 1, 'active type=1');
-    assert.deepStrictEqual(PBQ.ints(daily[0].m, 2), [1], '仅领取已达成的 point_id=1（status=1）');
+    assert.deepStrictEqual(PBQ.ints(daily[0].m, 2), [1], '仅领取已达成的日活跃 point_id=1（status=1）');
+    assert.strictEqual(PBQ.num(daily[1].m, 1), 2, 'active type=2');
+    assert.deepStrictEqual(PBQ.ints(daily[1].m, 2), [9], '领取已达成的周活跃 point_id=9（status=1）');
 });
 
 test('牧场：收获动物/货架 + 清扫 + 喂食 + 添草', async () => {
@@ -1210,7 +1212,7 @@ test('PB 编解码：请求字节可被独立实现解析（往返一致）', as
 // New features use separately constructed protobuf fixtures, not the bot's writer.
 const WELFARE_OFF = { mallDailyFree: false, dailyShare: false, mysteryShop: false, rareShop: false, autoActivity: false, claimMail: false };
 const FARM_OFF = { harvest: false, removeDead: false, care: false, plant: false, sell: false, dailyTask: false, petTravel: false };
-const RANCH_OFF = { enabled: false, harvest: false, place: false, feed: false, cleanStroke: false, dailyTask: false };
+const RANCH_OFF = { enabled: false, harvest: false, place: false, feed: false, cleanStroke: false, upgrade: false, dailyTask: false };
 function scenario(handlers, config = {}, sandboxExtra) {
     const calls = [];
     const env = bootFarm({ handle(payload, method, service) {
@@ -2858,10 +2860,11 @@ test('Pasture Dec-25: lazy-loads mcRes bundle and config tables when MCAnimalCon
     assert.deepStrictEqual(steps, [
         ['loadBundle', 'mcRes'],
         'registerConfigs',
-        ['preloadRawConfigs', ['MCAnimalConfig', 'MCAnimalMutation', 'MCAnimalShine']],
+        ['preloadRawConfigs', ['MCAnimalConfig', 'MCAnimalMutation', 'MCAnimalShine', 'MCFacilityConfig']],
         ['parseConfigSync', 'MCAnimalConfig'],
         ['parseConfigSync', 'MCAnimalMutation'],
-        ['parseConfigSync', 'MCAnimalShine']
+        ['parseConfigSync', 'MCAnimalShine'],
+        ['parseConfigSync', 'MCFacilityConfig']
     ]);
     const [place] = findCalls(env.calls, 'PlaceAnimal');
     assert.deepStrictEqual(placedItems(place), [[9101, 70, 0], [9101, 70, 8802]]);
@@ -3642,6 +3645,169 @@ test('Fruit Sell Dec-29: aggregates duplicate harvested IDs, resolves real Bag u
     assert.strictEqual(PBQ.num(items[0], 2), 18000);
     assert.strictEqual(PBQ.num(items[0], 6), 77001, 'must include real Bag uid (field 6)');
     assert.strictEqual(summary.sold, 1);
+});
+
+test('Pasture Tasks v1.1.4: claims growth(4), daily(5), side(6) across TaskInfo lists + dedupes + claims daily(1) & weekly(2) active chests', async () => {
+    const env = scenario({
+        TaskInfo: ({ m }) => {
+            assert.strictEqual(PBQ.num(m, 1), 2, 'should query global_scene_id=2');
+            const ti = new W()
+                .msg(1, buildTask(401, 4, 1, 1, false, true))   // growth_tasks: claimable
+                .msg(1, buildTask(402, 4, 0, 1, false, true))   // growth_tasks: incomplete -> skip
+                .msg(2, buildTask(501, 5, 3, 3, false, true))   // daily_tasks: claimable
+                .msg(2, buildTask(502, 5, 3, 3, true, true))    // daily_tasks: already claimed -> skip
+                .msg(2, buildTask(503, 5, 3, 3, false, false))  // daily_tasks: locked -> skip
+                .msg(3, buildTask(601, 6, 2, 2, false, true))   // tasks: side quest claimable
+                .msg(3, buildTask(501, 5, 3, 3, false, true))   // duplicate id=501 -> must be deduped
+                .msg(3, buildTask(201, 2, 1, 1, false, true))   // farm task_type=2 -> skip in ranch
+                .msg(4, buildActive(1, 80, [
+                    { pointId: 11, need: 40, status: 1 },
+                    { pointId: 12, need: 80, status: 1 },
+                    { pointId: 13, need: 100, status: 1 },      // progress < need -> skip
+                    { pointId: 14, need: 20, status: 2 }        // already claimed -> skip
+                ]))
+                .msg(4, buildActive(2, 200, [
+                    { pointId: 21, need: 150, status: 1 },
+                    { pointId: 22, need: 300, status: 1 }       // progress < need -> skip
+                ]))
+                .msg(4, buildActive(9, 999, [{ pointId: 99, need: 1, status: 1 }])); // unknown active type -> skip
+            return new W().msg(1, ti.finish()).finish();
+        },
+        BatchClaimTaskReward: () => EMPTY,
+        ClaimDailyReward: () => EMPTY
+    }, { ranch: { ...RANCH_OFF, enabled: true, dailyTask: true } });
+
+    const summary = await env.run();
+    const [batch] = findCalls(env.calls, 'BatchClaimTaskReward');
+    assert.ok(batch, 'should batch claim ranch tasks');
+    assert.deepStrictEqual(PBQ.ints(batch.m, 1), [401, 501, 601], 'claims growth(4), daily(5), side(6) without duplicates');
+    assert.strictEqual(summary.ranchTasks, 3);
+
+    const chests = findCalls(env.calls, 'ClaimDailyReward');
+    assert.strictEqual(chests.length, 2, 'claims daily(1) and weekly(2) active chests separately');
+    assert.strictEqual(PBQ.num(chests[0].m, 1), 1);
+    assert.deepStrictEqual(PBQ.ints(chests[0].m, 2), [11, 12]);
+    assert.strictEqual(PBQ.num(chests[1].m, 1), 2);
+    assert.deepStrictEqual(PBQ.ints(chests[1].m, 2), [21]);
+    assert.strictEqual(summary.activeChests, 3);
+    assert.strictEqual(env.api.__internals.state.tripped, false);
+
+    // Non-fatal handling when ranch ClaimDailyReward rejects
+    const envReject = scenario({
+        TaskInfo: () => new W().msg(1, new W()
+            .msg(4, buildActive(1, 100, [{ pointId: 11, need: 50, status: 1 }]))
+            .finish()).finish(),
+        ClaimDailyReward: () => ({ code: 10001, body: EMPTY, message: 'not supported in ranch' })
+    }, { ranch: { ...RANCH_OFF, enabled: true, dailyTask: true } });
+    const rejSummary = await envReject.run();
+    assert.strictEqual(rejSummary.activeChests, 0);
+    assert.strictEqual(envReject.api.__internals.state.consecutiveErrors, 0);
+    assert.strictEqual(envReject.api.__internals.state.tripped, false);
+});
+
+test('Pasture Facility Upgrade v1.1.4: completes ready/expired upgrades & regions, refreshes AllCells, starts safe gold/material upgrades, skips diamond/coupon/max/unmet/busy, never speeds up', async () => {
+    const nowSec = Math.floor(TEST_NOW / 1000);
+    let allCellsCalls = 0;
+
+    function buildFacility(instId, fid, level, { state = 1, upgradeState = 0, upgradeEndTime = 0 } = {}) {
+        return new W().int(1, instId).int(2, fid).int(3, 6).int(7, level)
+            .int(12, state).int(13, upgradeState).int(14, upgradeEndTime);
+    }
+    function buildCell(cellId, status, regionId, unlockEndTime = 0) {
+        return new W().int(1, cellId).int(4, status).int(6, regionId).int(10, unlockEndTime);
+    }
+
+    const env = scenario({
+        AllCells: () => {
+            allCellsCalls++;
+            if (allCellsCalls === 1) {
+                return new W()
+                    .msg(3, buildCell(1, 8, 101, 0))                  // PENDING_CONFIRM -> complete region 101
+                    .msg(3, buildCell(2, 8, 101, 0))                  // duplicate region 101 -> dedupe
+                    .msg(3, buildCell(3, 7, 102, nowSec - 10))        // UNLOCKING expired -> complete region 102
+                    .msg(3, buildCell(4, 7, 103, nowSec + 600))       // UNLOCKING still counting -> skip
+                    .msg(4, buildFacility(1001, 2001, 1, { upgradeState: 2 }))                        // READY -> CompleteBuildingUpgrade
+                    .msg(4, buildFacility(1002, 2001, 1, { upgradeState: 1, upgradeEndTime: nowSec - 5 })) // WAITING expired -> CompleteBuildingUpgrade
+                    .msg(4, buildFacility(1003, 2001, 1, { upgradeState: 1, upgradeEndTime: nowSec + 300 })) // WAITING active -> skip
+                    .msg(5, new W().int(1, 1004).int(2, 2001).int(3, 1).int(5, 2))                    // building_item READY -> CompleteBuildingUpgrade
+                    .finish();
+            }
+            // Refreshed AllCells after completions
+            return new W()
+                .msg(4, buildFacility(1001, 2002, 2, { upgradeState: 0 })) // upgraded to Lv.2 -> max level (no next_facility_id) -> skip
+                .msg(4, buildFacility(2001, 3001, 1, { upgradeState: 0 })) // eligible gold+material upgrade -> UpgradeBuilding
+                .msg(4, buildFacility(2002, 3101, 1, { upgradeState: 0 })) // costs diamond (1004) -> STRICTLY SKIP
+                .msg(4, buildFacility(2003, 3201, 1, { upgradeState: 0 })) // costs coupon (1002) -> STRICTLY SKIP
+                .msg(4, buildFacility(2004, 3301, 1, { upgradeState: 0 })) // requires farm level 50 (self=30) -> SKIP
+                .msg(4, buildFacility(2005, 3401, 1, { upgradeState: 0 })) // requires ranch level 10 (self=5) -> SKIP
+                .msg(4, buildFacility(2006, 3001, 1, { upgradeState: 1, upgradeEndTime: nowSec + 500 })) // busy upgrading -> SKIP
+                .msg(4, buildFacility(2007, 3001, 1, { state: 2, upgradeState: 0 })) // virtual unbuilt -> SKIP
+                .msg(4, buildFacility(2008, 3001, 1, { upgradeState: 0 })) // eligible -> server rejects -> non-fatal
+                .finish();
+        },
+        CompleteBuildingUpgrade: () => EMPTY,
+        CompleteRegionUnlock: () => EMPTY,
+        UpgradeBuilding: ({ m }) => {
+            const instId = PBQ.num(m, 1);
+            if (instId === 2008) {
+                return { code: 20001, body: EMPTY, message: 'upgrade slot busy' };
+            }
+            return new W().msg(1, new W().int(1, instId).int(2, 1).int(3, nowSec + 120)).finish();
+        }
+    }, { ranch: { ...RANCH_OFF, enabled: true, upgrade: true } }, fakeClock().sandbox);
+
+    defineAndRun({ system: env.sandbox.System }, 'chunks:///_virtual/GlobalData.ts', exp => {
+        exp('GlobalData', { selfModel: { gid: HOST_GID, level: 30, bigFarmLevel: 5 } });
+    });
+    exposeTables(env, {
+        MCFacilityConfig: {
+            configs: [
+                { facility_id: 2001, name: '鸡舍', level: 1, next_facility_id: 2002 },
+                { facility_id: 2002, name: '鸡舍', level: 2, next_facility_id: 0 },
+                { facility_id: 3001, name: '牛棚', level: 1, next_facility_id: 3002 },
+                { facility_id: 3002, name: '牛棚', level: 2, next_facility_id: 0, upgrade_cost: '1001:5000;50001:10', upgrade_conditions: '1:25;2:5', upgrade_secs: 120 },
+                { facility_id: 3101, name: '钻棚', level: 1, next_facility_id: 3102 },
+                { facility_id: 3102, name: '钻棚', level: 2, next_facility_id: 0, upgrade_cost: '1001:100;1004:50', upgrade_conditions: '' },
+                { facility_id: 3201, name: '券棚', level: 1, next_facility_id: 3202 },
+                { facility_id: 3202, name: '券棚', level: 2, next_facility_id: 0, upgrade_cost: '1002:20', upgrade_conditions: '' },
+                { facility_id: 3301, name: '高农棚', level: 1, next_facility_id: 3302 },
+                { facility_id: 3302, name: '高农棚', level: 2, next_facility_id: 0, upgrade_cost: '1001:100', upgrade_conditions: '1:50' },
+                { facility_id: 3401, name: '高牧棚', level: 1, next_facility_id: 3402 },
+                { facility_id: 3402, name: '高牧棚', level: 2, next_facility_id: 0, upgrade_cost: '1001:100', upgrade_conditions: '2:10' }
+            ]
+        }
+    });
+
+    const summary = await env.run();
+    assert.strictEqual(allCellsCalls, 2, 'should refresh AllCells once after completions');
+
+    const compB = findCalls(env.calls, 'CompleteBuildingUpgrade');
+    assert.deepStrictEqual(compB.map(c => PBQ.num(c.m, 1)), [1001, 1002, 1004]);
+    assert.ok(compB.every(c => c.service === 'gamepb.homesteadpb.HomesteadService'));
+
+    const compR = findCalls(env.calls, 'CompleteRegionUnlock');
+    assert.deepStrictEqual(compR.map(c => PBQ.num(c.m, 1)), [101, 102]);
+    assert.ok(compR.every(c => c.service === 'gamepb.homesteadpb.HomesteadService'));
+
+    const upgs = findCalls(env.calls, 'UpgradeBuilding');
+    assert.deepStrictEqual(upgs.map(c => PBQ.num(c.m, 1)), [2001, 2008], 'only eligible non-diamond/coupon idle facilities');
+    assert.strictEqual(findCalls(env.calls, 'SpeedUpBuildingUpgrade').length, 0, 'must NEVER speed up building upgrades');
+    assert.strictEqual(findCalls(env.calls, 'SpeedUpRegionUnlock').length, 0, 'must NEVER speed up region unlocks');
+
+    // 3 building completions + 2 region completions + 1 succeeded UpgradeBuilding (2008 rejected) = 6
+    assert.strictEqual(summary.ranchUpgraded, 6);
+    assert.match(env.api.__internals.state.lastSummary, /设施升级6/);
+    assert.strictEqual(env.api.__internals.state.consecutiveErrors, 0, 'business reject must not increment breaker');
+    assert.strictEqual(env.api.__internals.state.tripped, false);
+
+    // Without MCFacilityConfig, must skip starting new UpgradeBuilding calls (never upgrade blindly!)
+    const envNoCfg = scenario({
+        AllCells: () => new W().msg(4, buildFacility(3001, 3001, 1, { upgradeState: 0 })).finish(),
+        UpgradeBuilding: () => EMPTY
+    }, { ranch: { ...RANCH_OFF, enabled: true, upgrade: true } });
+    const noCfgSummary = await envNoCfg.run();
+    assert.strictEqual(noCfgSummary.ranchUpgraded, 0);
+    assert.strictEqual(findCalls(envNoCfg.calls, 'UpgradeBuilding').length, 0, 'must not upgrade blindly when MCFacilityConfig is unavailable');
 });
 
 (async () => {
